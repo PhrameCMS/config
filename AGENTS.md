@@ -21,7 +21,7 @@
 
 ## Coding Standards
 - PHP `^8.5`, `declare(strict_types=1);` in every PHP file.
-- PSR-4 namespace: `Phrame\Config\` -> `src/`, tests: `Phrame\Config\Tests\` -> `tests/`.
+- PSR-4 namespace: `PhrameCms\Config\` -> `src/`, tests: `PhrameCms\Config\Tests\` -> `tests/`.
 - Exports MUST be byte-for-byte deterministic (sorted keys, consistent formatting) so diffs stay clean.
 
 ## Workflow & Verification
