@@ -8,6 +8,7 @@ use PhrameCms\Config\Canonicalizer;
 use PhrameCms\Config\ConfigManager;
 use PhrameCms\Config\Exception\ConfigException;
 use PhrameCms\Core\Contract\OperationInterface;
+use PhrameCms\Core\Contract\PolicyEnforcerInterface;
 use PhrameCms\Core\Operation\ExecutionContext;
 use PhrameCms\Core\Operation\OperationMetadata;
 use PhrameCms\Core\Operation\OperationResult;
@@ -16,6 +17,7 @@ final readonly class ConfigGetOperation implements OperationInterface
 {
     public function __construct(
         private ConfigManager $manager,
+        private ?PolicyEnforcerInterface $policyEnforcer = null,
     ) {}
 
     public function metadata(): OperationMetadata
@@ -45,7 +47,7 @@ final readonly class ConfigGetOperation implements OperationInterface
                 ],
                 'additionalProperties' => false,
             ],
-            requiredPermissions: ['config.read'],
+            requiredPermissions: [],
             mutatesState: false,
             supportsDryRun: false,
         );
@@ -57,6 +59,15 @@ final readonly class ConfigGetOperation implements OperationInterface
         if (!is_string($name)) {
             throw new ConfigException('Input "name" must be a string.');
         }
+
+        ConfigPermissionGuard::assertAllowed(
+            policyEnforcer: $this->policyEnforcer,
+            context: $context,
+            operation: 'config.get',
+            configName: $name,
+            action: 'read',
+            input: $input,
+        );
 
         $data = $this->manager->get($name);
         if ($data === null) {

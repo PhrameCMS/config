@@ -116,9 +116,9 @@ final class ConfigModuleOperationBusTest extends TestCase
 
         $expectedOperations = [
             'config.list' => ['perm' => ['config.read'], 'dryRun' => false, 'mutates' => false],
-            'config.get' => ['perm' => ['config.read'], 'dryRun' => false, 'mutates' => false],
-            'config.set' => ['perm' => ['config.write'], 'dryRun' => true, 'mutates' => true],
-            'config.delete' => ['perm' => ['config.write'], 'dryRun' => true, 'mutates' => true],
+            'config.get' => ['perm' => [], 'dryRun' => false, 'mutates' => false],
+            'config.set' => ['perm' => [], 'dryRun' => true, 'mutates' => true],
+            'config.delete' => ['perm' => [], 'dryRun' => true, 'mutates' => true],
             'config.diff' => ['perm' => ['config.read'], 'dryRun' => false, 'mutates' => false],
             'config.export' => ['perm' => ['config.export'], 'dryRun' => true, 'mutates' => true],
             'config.import' => ['perm' => ['config.import'], 'dryRun' => true, 'mutates' => true],
@@ -612,7 +612,7 @@ final class ConfigModuleOperationBusTest extends TestCase
 
         $readOnlyActor = $this->actor('agent:reader', ['config.read']);
 
-        // Missing config.write scope throws AuthorizationException
+        // Missing config.write or config.system.site.write scope throws AuthorizationException
         try {
             $bus->execute(new OperationRequest(
                 operation: 'config.set',
@@ -621,7 +621,7 @@ final class ConfigModuleOperationBusTest extends TestCase
             ));
             self::fail('Expected AuthorizationException.');
         } catch (AuthorizationException $e) {
-            self::assertSame(['config.write'], $e->requiredPermissions());
+            self::assertSame(['config.write', 'config.system.site.write'], $e->requiredPermissions());
         }
 
         // dry_run on non-supporting operation throws ValidationException
@@ -783,6 +783,126 @@ final class ConfigModuleOperationBusTest extends TestCase
         self::assertSame(['name' => 'No Dispatcher'], $storage->read('system.site'));
     }
 
+    public function testPrefixScopedPermissionsEnforcedAndAuditedThroughOperationBus(): void
+    {
+        $auditLogger = new InMemoryAuditLogger();
+        /** @var ArrayObject<int, ConfigChangedEvent> $events */
+        $events = new ArrayObject();
+
+        $kernel = new Kernel([
+            new ConfigModule(),
+            $this->appModule($auditLogger, $events, []),
+        ]);
+        $kernel->boot();
+
+        $bus = $kernel->container()->get(OperationBus::class);
+        $manager = $kernel->container()->get(ConfigManager::class);
+        self::assertInstanceOf(OperationBus::class, $bus);
+        self::assertInstanceOf(ConfigManager::class, $manager);
+
+        $manager->set('system.site', ['name' => 'PhrameCMS']);
+        $manager->set('entity.bundle.content.article', ['label' => 'Article']);
+
+        // 1. Actor with exact config.admin.settings.write can set/delete admin.settings
+        $exactWriter = $this->actor('agent:admin-settings-writer', ['config.admin.settings.write']);
+        $setAdmin = $bus->execute(new OperationRequest(
+            operation: 'config.set',
+            input: ['name' => 'admin.settings', 'data' => ['theme' => 'dark']],
+            context: new ExecutionContext($exactWriter, 'corr-scoped-1'),
+        ));
+        self::assertTrue($setAdmin->data['changed']);
+        self::assertSame(['theme' => 'dark'], $manager->get('admin.settings'));
+
+        // Denied on system.site -> throws AuthorizationException without touching ConfigManager and records failed AuditRecord
+        $auditCountBefore = count($auditLogger->all());
+        try {
+            $bus->execute(new OperationRequest(
+                operation: 'config.set',
+                input: ['name' => 'system.site', 'data' => ['name' => 'Tampered']],
+                context: new ExecutionContext($exactWriter, 'corr-scoped-deny-site'),
+            ));
+            self::fail('Expected AuthorizationException.');
+        } catch (AuthorizationException $e) {
+            self::assertSame(['config.write', 'config.system.site.write'], $e->requiredPermissions());
+        }
+        self::assertSame(['name' => 'PhrameCMS'], $manager->get('system.site'));
+
+        $records = $auditLogger->all();
+        self::assertCount($auditCountBefore + 1, $records);
+        $deniedSetRecord = $records[$auditCountBefore];
+        self::assertFalse($deniedSetRecord->success);
+        self::assertSame('config.set', $deniedSetRecord->operation);
+        self::assertSame('agent:admin-settings-writer', $deniedSetRecord->actorId);
+        self::assertSame('corr-scoped-deny-site', $deniedSetRecord->correlationId);
+        self::assertSame(AuthorizationException::class, $deniedSetRecord->metadata['exception'] ?? null);
+
+        // Denied on entity.bundle.content.article delete -> leaves config intact and records failed AuditRecord
+        $auditCountBeforeDelete = count($auditLogger->all());
+        try {
+            $bus->execute(new OperationRequest(
+                operation: 'config.delete',
+                input: ['name' => 'entity.bundle.content.article'],
+                context: new ExecutionContext($exactWriter, 'corr-scoped-deny-del'),
+            ));
+            self::fail('Expected AuthorizationException.');
+        } catch (AuthorizationException $e) {
+            self::assertSame(['config.write', 'config.entity.bundle.content.article.write'], $e->requiredPermissions());
+        }
+        self::assertSame(['label' => 'Article'], $manager->get('entity.bundle.content.article'));
+        $deniedDeleteRecord = $auditLogger->all()[$auditCountBeforeDelete];
+        self::assertFalse($deniedDeleteRecord->success);
+        self::assertSame('config.delete', $deniedDeleteRecord->operation);
+        self::assertSame(AuthorizationException::class, $deniedDeleteRecord->metadata['exception'] ?? null);
+
+        // Allowed to delete admin.settings
+        $delAdmin = $bus->execute(new OperationRequest(
+            operation: 'config.delete',
+            input: ['name' => 'admin.settings'],
+            context: new ExecutionContext($exactWriter, 'corr-scoped-del-ok'),
+        ));
+        self::assertTrue($delAdmin->data['deleted']);
+        self::assertNull($manager->get('admin.settings'));
+
+        // 2. Actor with config.admin.* wildcard can read & write admin.settings, denied on system.site
+        $wildcardAdmin = $this->actor('agent:admin-namespace', ['config.admin.*']);
+        $bus->execute(new OperationRequest(
+            operation: 'config.set',
+            input: ['name' => 'admin.settings', 'data' => ['theme' => 'light']],
+            context: new ExecutionContext($wildcardAdmin, 'corr-wc-set'),
+        ));
+        $getAdmin = $bus->execute(new OperationRequest(
+            operation: 'config.get',
+            input: ['name' => 'admin.settings'],
+            context: new ExecutionContext($wildcardAdmin, 'corr-wc-get'),
+        ));
+        self::assertSame(['theme' => 'light'], $getAdmin->data['data']);
+
+        $auditCountBeforeGetDeny = count($auditLogger->all());
+        try {
+            $bus->execute(new OperationRequest(
+                operation: 'config.get',
+                input: ['name' => 'system.site'],
+                context: new ExecutionContext($wildcardAdmin, 'corr-wc-deny-get'),
+            ));
+            self::fail('Expected AuthorizationException.');
+        } catch (AuthorizationException $e) {
+            self::assertSame(['config.read', 'config.system.site.read'], $e->requiredPermissions());
+        }
+        $deniedGetRecord = $auditLogger->all()[$auditCountBeforeGetDeny];
+        self::assertFalse($deniedGetRecord->success);
+        self::assertSame('config.get', $deniedGetRecord->operation);
+        self::assertSame(AuthorizationException::class, $deniedGetRecord->metadata['exception'] ?? null);
+
+        // 3. Legacy coarse actors (config.read / config.write) continue working across all config names
+        $legacyActor = $this->actor('agent:legacy', ['config.read', 'config.write']);
+        $legacyGet = $bus->execute(new OperationRequest(
+            operation: 'config.get',
+            input: ['name' => 'system.site'],
+            context: new ExecutionContext($legacyActor, 'corr-legacy-get'),
+        ));
+        self::assertSame(['name' => 'PhrameCMS'], $legacyGet->data['data']);
+    }
+
     /**
      * @param array<array-key, mixed>|null $diff
      */
@@ -836,7 +956,23 @@ final class ConfigModuleOperationBusTest extends TestCase
                         array $context = [],
                     ): void {
                         foreach ($requiredPermissions as $permission) {
-                            if (!in_array($permission, $actor->scopes(), true)) {
+                            $matched = false;
+                            foreach ($actor->scopes() as $scope) {
+                                if ($scope === '*' || $scope === $permission) {
+                                    $matched = true;
+                                    break;
+                                }
+
+                                if (str_ends_with($scope, '.*')) {
+                                    $prefix = substr($scope, 0, -2);
+                                    if ($prefix !== '' && str_starts_with($permission, $prefix . '.')) {
+                                        $matched = true;
+                                        break;
+                                    }
+                                }
+                            }
+
+                            if (!$matched) {
                                 throw AuthorizationException::denied($actor->id(), $operation, $requiredPermissions);
                             }
                         }

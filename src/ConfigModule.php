@@ -23,6 +23,7 @@ use PhrameCms\Config\Storage\InMemorySnapshotStore;
 use PhrameCms\Core\Clock\SystemClock;
 use PhrameCms\Core\Contract\ContainerBuilderInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
+use PhrameCms\Core\Contract\PolicyEnforcerInterface;
 use PhrameCms\Core\Contract\SchemaValidatorInterface;
 use PhrameCms\Core\Contract\TaggedContainerInterface;
 use PhrameCms\Core\Operation\OperationRegistry;
@@ -205,11 +206,27 @@ final class ConfigModule implements ModuleInterface
             },
         );
 
-        $operationClasses = [
-            ConfigListOperation::class,
+        $scopedOperationClasses = [
             ConfigGetOperation::class,
             ConfigSetOperation::class,
             ConfigDeleteOperation::class,
+        ];
+
+        foreach ($scopedOperationClasses as $operationClass) {
+            $builder->singleton(
+                $operationClass,
+                static fn(ContainerInterface $container): object => new $operationClass(
+                    self::resolveTyped($container, ConfigManager::class),
+                    $container->has(PolicyEnforcerInterface::class)
+                        ? self::resolveTyped($container, PolicyEnforcerInterface::class)
+                        : null,
+                ),
+                [OperationRegistry::OPERATION_TAG],
+            );
+        }
+
+        $coarseOperationClasses = [
+            ConfigListOperation::class,
             ConfigDiffOperation::class,
             ConfigExportOperation::class,
             ConfigImportOperation::class,
@@ -217,7 +234,7 @@ final class ConfigModule implements ModuleInterface
             ConfigRollbackOperation::class,
         ];
 
-        foreach ($operationClasses as $operationClass) {
+        foreach ($coarseOperationClasses as $operationClass) {
             $builder->singleton(
                 $operationClass,
                 static fn(ContainerInterface $container): object => new $operationClass(

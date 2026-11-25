@@ -7,6 +7,7 @@ namespace PhrameCms\Config\Operation;
 use PhrameCms\Config\ConfigManager;
 use PhrameCms\Config\Exception\ConfigException;
 use PhrameCms\Core\Contract\OperationInterface;
+use PhrameCms\Core\Contract\PolicyEnforcerInterface;
 use PhrameCms\Core\Operation\ExecutionContext;
 use PhrameCms\Core\Operation\OperationMetadata;
 use PhrameCms\Core\Operation\OperationResult;
@@ -15,6 +16,7 @@ final readonly class ConfigSetOperation implements OperationInterface
 {
     public function __construct(
         private ConfigManager $manager,
+        private ?PolicyEnforcerInterface $policyEnforcer = null,
     ) {}
 
     public function metadata(): OperationMetadata
@@ -46,7 +48,7 @@ final readonly class ConfigSetOperation implements OperationInterface
                 ],
                 'additionalProperties' => false,
             ],
-            requiredPermissions: ['config.write'],
+            requiredPermissions: [],
             mutatesState: true,
             supportsDryRun: true,
         );
@@ -69,6 +71,15 @@ final readonly class ConfigSetOperation implements OperationInterface
         if ($reason !== null && !is_string($reason)) {
             throw new ConfigException('Input "reason" must be a string when provided.');
         }
+
+        ConfigPermissionGuard::assertAllowed(
+            policyEnforcer: $this->policyEnforcer,
+            context: $context,
+            operation: 'config.set',
+            configName: $name,
+            action: 'write',
+            input: $input,
+        );
 
         $result = $this->manager->set(
             name: $name,
