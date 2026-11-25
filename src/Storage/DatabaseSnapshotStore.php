@@ -33,6 +33,16 @@ final class DatabaseSnapshotStore implements SnapshotStoreInterface
         $this->clock = $clock ?? new SystemClock();
     }
 
+    public function tableName(): string
+    {
+        return $this->tableName;
+    }
+
+    public function isSchemaInstalled(): bool
+    {
+        return $this->connection->schema()->hasTable($this->tableName);
+    }
+
     public function ensureSchema(): void
     {
         if ($this->schemaEnsured) {

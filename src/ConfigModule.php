@@ -18,6 +18,7 @@ use PhrameCms\Config\Operation\ConfigListOperation;
 use PhrameCms\Config\Operation\ConfigRollbackOperation;
 use PhrameCms\Config\Operation\ConfigSetOperation;
 use PhrameCms\Config\Operation\ConfigSnapshotsOperation;
+use PhrameCms\Config\Storage\ConfigDatabaseSchemaInstaller;
 use PhrameCms\Config\Storage\InMemoryConfigStorage;
 use PhrameCms\Config\Storage\InMemorySnapshotStore;
 use PhrameCms\Core\Clock\SystemClock;
@@ -27,6 +28,7 @@ use PhrameCms\Core\Contract\PolicyEnforcerInterface;
 use PhrameCms\Core\Contract\SchemaValidatorInterface;
 use PhrameCms\Core\Contract\TaggedContainerInterface;
 use PhrameCms\Core\Operation\OperationRegistry;
+use PhrameCms\Database\Contract\SchemaInstallerInterface;
 use Psr\Clock\ClockInterface;
 use Psr\Container\ContainerInterface;
 use Psr\EventDispatcher\EventDispatcherInterface;
@@ -36,6 +38,8 @@ final class ConfigModule implements ModuleInterface
     public const string NAME = 'phrame.config';
 
     public const string SYNC_STORAGE_SERVICE = 'phrame.config.sync_storage';
+
+    public const int SCHEMA_INSTALLER_PRIORITY = 150;
 
     /** @var Closure(ContainerInterface): ConfigStorageInterface */
     private readonly Closure $storageFactory;
@@ -143,6 +147,21 @@ final class ConfigModule implements ModuleInterface
 
         if ($this->syncStorageFactory !== null) {
             $builder->singleton(self::SYNC_STORAGE_SERVICE, $this->syncStorageFactory);
+        }
+
+        if (interface_exists(SchemaInstallerInterface::class)) {
+            $builder->singleton(
+                ConfigDatabaseSchemaInstaller::class,
+                static fn(ContainerInterface $container): ConfigDatabaseSchemaInstaller => new ConfigDatabaseSchemaInstaller(
+                    self::resolveTyped($container, ConfigStorageInterface::class),
+                    self::resolveTyped($container, SnapshotStoreInterface::class),
+                ),
+            );
+            $builder->tag(
+                ConfigDatabaseSchemaInstaller::class,
+                SchemaInstallerInterface::SERVICE_TAG,
+                self::SCHEMA_INSTALLER_PRIORITY,
+            );
         }
 
         $builder->singleton(ConfigDiffer::class, ConfigDiffer::class);
