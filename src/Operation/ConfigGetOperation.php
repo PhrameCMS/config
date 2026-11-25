@@ -50,6 +50,7 @@ final readonly class ConfigGetOperation implements OperationInterface
             requiredPermissions: [],
             mutatesState: false,
             supportsDryRun: false,
+            discoveryPermissionPatterns: ['config.read', 'config.*.read'],
         );
     }
 

@@ -51,6 +51,7 @@ final readonly class ConfigSetOperation implements OperationInterface
             requiredPermissions: [],
             mutatesState: true,
             supportsDryRun: true,
+            discoveryPermissionPatterns: ['config.write', 'config.*.write'],
         );
     }
 

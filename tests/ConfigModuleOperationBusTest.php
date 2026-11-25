@@ -115,21 +115,22 @@ final class ConfigModuleOperationBusTest extends TestCase
         self::assertInstanceOf(ConfigManager::class, $manager);
 
         $expectedOperations = [
-            'config.list' => ['perm' => ['config.read'], 'dryRun' => false, 'mutates' => false],
-            'config.get' => ['perm' => [], 'dryRun' => false, 'mutates' => false],
-            'config.set' => ['perm' => [], 'dryRun' => true, 'mutates' => true],
-            'config.delete' => ['perm' => [], 'dryRun' => true, 'mutates' => true],
-            'config.diff' => ['perm' => ['config.read'], 'dryRun' => false, 'mutates' => false],
-            'config.export' => ['perm' => ['config.export'], 'dryRun' => true, 'mutates' => true],
-            'config.import' => ['perm' => ['config.import'], 'dryRun' => true, 'mutates' => true],
-            'config.snapshots' => ['perm' => ['config.read'], 'dryRun' => false, 'mutates' => false],
-            'config.rollback' => ['perm' => ['config.import'], 'dryRun' => true, 'mutates' => true],
+            'config.list' => ['perm' => ['config.read'], 'discovery' => [], 'dryRun' => false, 'mutates' => false],
+            'config.get' => ['perm' => [], 'discovery' => ['config.read', 'config.*.read'], 'dryRun' => false, 'mutates' => false],
+            'config.set' => ['perm' => [], 'discovery' => ['config.write', 'config.*.write'], 'dryRun' => true, 'mutates' => true],
+            'config.delete' => ['perm' => [], 'discovery' => ['config.write', 'config.*.write'], 'dryRun' => true, 'mutates' => true],
+            'config.diff' => ['perm' => ['config.read'], 'discovery' => [], 'dryRun' => false, 'mutates' => false],
+            'config.export' => ['perm' => ['config.export'], 'discovery' => [], 'dryRun' => true, 'mutates' => true],
+            'config.import' => ['perm' => ['config.import'], 'discovery' => [], 'dryRun' => true, 'mutates' => true],
+            'config.snapshots' => ['perm' => ['config.read'], 'discovery' => [], 'dryRun' => false, 'mutates' => false],
+            'config.rollback' => ['perm' => ['config.import'], 'discovery' => [], 'dryRun' => true, 'mutates' => true],
         ];
 
         foreach ($expectedOperations as $name => $spec) {
             self::assertTrue($registry->has($name), sprintf('Missing operation "%s".', $name));
             $meta = $registry->get($name)->metadata();
             self::assertSame($spec['perm'], $meta->requiredPermissions);
+            self::assertSame($spec['discovery'], $meta->discoveryPermissionPatterns);
             self::assertSame($spec['dryRun'], $meta->supportsDryRun);
             self::assertSame($spec['mutates'], $meta->mutatesState);
         }

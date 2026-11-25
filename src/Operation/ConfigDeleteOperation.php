@@ -50,6 +50,7 @@ final readonly class ConfigDeleteOperation implements OperationInterface
             requiredPermissions: [],
             mutatesState: true,
             supportsDryRun: true,
+            discoveryPermissionPatterns: ['config.write', 'config.*.write'],
         );
     }
 

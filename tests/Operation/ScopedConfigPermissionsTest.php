@@ -27,6 +27,23 @@ use PhrameCms\Core\Security\ActorType;
 
 final class ScopedConfigPermissionsTest extends TestCase
 {
+    public function testScopedOperationsDeclareDiscoveryPermissionPatterns(): void
+    {
+        $manager = $this->createManager(new InMemoryConfigStorage());
+
+        $getMetadata = (new ConfigGetOperation($manager))->metadata();
+        self::assertSame([], $getMetadata->requiredPermissions);
+        self::assertSame(['config.read', 'config.*.read'], $getMetadata->discoveryPermissionPatterns);
+
+        $setMetadata = (new ConfigSetOperation($manager))->metadata();
+        self::assertSame([], $setMetadata->requiredPermissions);
+        self::assertSame(['config.write', 'config.*.write'], $setMetadata->discoveryPermissionPatterns);
+
+        $deleteMetadata = (new ConfigDeleteOperation($manager))->metadata();
+        self::assertSame([], $deleteMetadata->requiredPermissions);
+        self::assertSame(['config.write', 'config.*.write'], $deleteMetadata->discoveryPermissionPatterns);
+    }
+
     public function testConfigGetOperationEnforcesCoarseExactAndWildcardPermissions(): void
     {
         $inner = new InMemoryConfigStorage();
