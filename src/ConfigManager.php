@@ -454,10 +454,10 @@ final class ConfigManager
         $beforeHash = Canonicalizer::hash($currentAll);
         $afterHash = Canonicalizer::hash($targetAll);
 
-        if ($dryRun) {
+        if ($dryRun || $diff->isEmpty()) {
             return new ConfigMutationResult(
                 diff: $diff,
-                dryRun: true,
+                dryRun: $dryRun,
                 snapshotId: null,
                 beforeHash: $beforeHash,
                 afterHash: $afterHash,
@@ -470,10 +470,8 @@ final class ConfigManager
             $reason ?? sprintf('Pre-rollback snapshot before restoring "%s"', $snapshotId),
         );
 
-        if (!$diff->isEmpty()) {
-            $this->applyDiffAtomically($this->storage, $diff);
-            $this->dispatchChangedEvent('rollback', $diff, $actorId, $preRollbackSnapshot->id);
-        }
+        $this->applyDiffAtomically($this->storage, $diff);
+        $this->dispatchChangedEvent('rollback', $diff, $actorId, $preRollbackSnapshot->id);
 
         return new ConfigMutationResult(
             diff: $diff,

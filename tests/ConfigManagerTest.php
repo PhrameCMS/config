@@ -309,6 +309,36 @@ final class ConfigManagerTest extends TestCase
         ], $storage->readAll());
     }
 
+    public function testLiveRollbackToMatchingStateIsNoOpWithoutSnapshotOrEvent(): void
+    {
+        $storage = new InMemoryConfigStorage();
+        $storage->write('system.site', ['name' => 'Matching']);
+        $snapshots = new InMemorySnapshotStore();
+        $events = [];
+        $manager = $this->createManager($storage, $snapshots, [], $events);
+
+        $matchingSnapshot = $snapshots->create($storage->readAll(), 'user:1', 'Matching state');
+        $snapshotsBefore = count($snapshots->list());
+        $eventsBefore = count($events);
+
+        $result = $manager->rollback($matchingSnapshot->id, 'user:2');
+
+        self::assertFalse($result->dryRun);
+        self::assertTrue($result->diff->isEmpty());
+        self::assertNull($result->snapshotId);
+        self::assertNotNull($result->beforeHash);
+        self::assertSame($result->beforeHash, $result->afterHash);
+        self::assertCount($snapshotsBefore, $snapshots->list());
+        self::assertCount($eventsBefore, $events);
+
+        $dryResult = $manager->rollback($matchingSnapshot->id, 'user:2', dryRun: true);
+        self::assertTrue($dryResult->dryRun);
+        self::assertTrue($dryResult->diff->isEmpty());
+        self::assertNull($dryResult->snapshotId);
+        self::assertCount($snapshotsBefore, $snapshots->list());
+        self::assertCount($eventsBefore, $events);
+    }
+
     public function testExportAndImportWithSyncDirectory(): void
     {
         $storage = new InMemoryConfigStorage();

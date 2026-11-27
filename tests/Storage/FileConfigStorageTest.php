@@ -118,6 +118,22 @@ final class FileConfigStorageTest extends TestCase
         self::assertDirectoryDoesNotExist($this->tempDir);
     }
 
+    public function testUnencodablePayloadThrowsConfigExceptionBeforeCreatingDirectory(): void
+    {
+        $storage = new FileConfigStorage($this->tempDir);
+
+        foreach ([['bad' => INF], ['bad' => "\xFF\xFE"]] as $payload) {
+            try {
+                $storage->write('system.site', $payload);
+                self::fail('Expected ConfigException for unencodable payload.');
+            } catch (ConfigException $exception) {
+                self::assertStringContainsString('Failed to encode canonical configuration JSON', $exception->getMessage());
+            }
+
+            self::assertDirectoryDoesNotExist($this->tempDir);
+        }
+    }
+
     public function testListAllIgnoresNonConfigFilesAndSubdirectories(): void
     {
         $storage = new FileConfigStorage($this->tempDir);

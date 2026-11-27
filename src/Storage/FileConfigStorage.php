@@ -53,9 +53,9 @@ final class FileConfigStorage implements ConfigStorageInterface
     public function write(string $name, array $data): void
     {
         $path = $this->pathFor($name);
+        $json = Canonicalizer::encode($data);
         $this->ensureDirectoryExists();
 
-        $json = Canonicalizer::encode($data);
         $written = file_put_contents($path, $json, LOCK_EX);
 
         if ($written === false) {

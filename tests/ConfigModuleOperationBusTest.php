@@ -904,6 +904,101 @@ final class ConfigModuleOperationBusTest extends TestCase
         self::assertSame(['name' => 'PhrameCMS'], $legacyGet->data['data']);
     }
 
+    public function testConfigNameWithNewlinesFailsJsonSchemaValidationAtOperationBus(): void
+    {
+        /** @var ArrayObject<int, ConfigChangedEvent> $events */
+        $events = new ArrayObject();
+        $kernel = new Kernel([
+            new ConfigModule(),
+            $this->appModule(new InMemoryAuditLogger(), $events, []),
+        ]);
+        $kernel->boot();
+
+        $bus = $kernel->container()->get(OperationBus::class);
+        self::assertInstanceOf(OperationBus::class, $bus);
+
+        $actor = $this->actor('agent:writer', ['config.read', 'config.write']);
+
+        foreach (["system.site\n", "\nsystem.site", "system.site\r\n"] as $invalidName) {
+            $requests = [
+                new OperationRequest(
+                    operation: 'config.get',
+                    input: ['name' => $invalidName],
+                    context: new ExecutionContext($actor, 'corr-nl-get'),
+                ),
+                new OperationRequest(
+                    operation: 'config.set',
+                    input: ['name' => $invalidName, 'data' => ['name' => 'Test']],
+                    context: new ExecutionContext($actor, 'corr-nl-set'),
+                ),
+                new OperationRequest(
+                    operation: 'config.delete',
+                    input: ['name' => $invalidName],
+                    context: new ExecutionContext($actor, 'corr-nl-delete'),
+                ),
+            ];
+
+            foreach ($requests as $request) {
+                try {
+                    $bus->execute($request);
+                    self::fail(sprintf('Expected ValidationException for %s with %s.', $request->operation, json_encode($invalidName)));
+                } catch (ValidationException $e) {
+                    $result = $e->validationResult();
+                    self::assertArrayHasKey('/name', $result->errorsByPath());
+                    self::assertNotEmpty($result->errors);
+                    self::assertSame('/name', $result->errors[0]->path);
+                    self::assertSame('pattern', $result->errors[0]->keyword);
+                }
+            }
+        }
+    }
+
+    public function testConfigRollbackToMatchingStateReturnsNullSnapshotIdAndZeroEvents(): void
+    {
+        /** @var ArrayObject<int, ConfigChangedEvent> $events */
+        $events = new ArrayObject();
+        $kernel = new Kernel([
+            new ConfigModule(),
+            $this->appModule(new InMemoryAuditLogger(), $events, []),
+        ]);
+        $kernel->boot();
+
+        $bus = $kernel->container()->get(OperationBus::class);
+        $registry = $kernel->container()->get(OperationRegistry::class);
+        $validator = $kernel->container()->get(SchemaValidatorInterface::class);
+        $manager = $kernel->container()->get(ConfigManager::class);
+        self::assertInstanceOf(OperationBus::class, $bus);
+        self::assertInstanceOf(OperationRegistry::class, $registry);
+        self::assertInstanceOf(SchemaValidatorInterface::class, $validator);
+        self::assertInstanceOf(ConfigManager::class, $manager);
+
+        $actor = $this->actor('agent:admin', ['config.read', 'config.write', 'config.import']);
+
+        // Create initial state, capture pre-change snapshot, then change and restore so a snapshot matches active config.
+        $manager->set('system.site', ['name' => 'Matching'], 'user:1');
+        $v2 = $manager->set('system.site', ['name' => 'Changed'], 'user:1');
+        $matchingSnapshotId = $v2->snapshotId;
+        self::assertIsString($matchingSnapshotId);
+        $manager->set('system.site', ['name' => 'Matching'], 'user:1');
+
+        $snapshotsBefore = count($manager->snapshots());
+        $eventsBefore = $events->count();
+
+        $rollback = $bus->execute(new OperationRequest(
+            operation: 'config.rollback',
+            input: ['snapshot_id' => $matchingSnapshotId],
+            context: new ExecutionContext($actor, 'corr-rollback-noop'),
+        ));
+
+        self::assertFalse($rollback->dryRun);
+        self::assertFalse($rollback->data['changed']);
+        self::assertNull($rollback->data['pre_rollback_snapshot_id']);
+        self::assertSame($matchingSnapshotId, $rollback->data['snapshot_id']);
+        self::assertCount($snapshotsBefore, $manager->snapshots());
+        self::assertCount($eventsBefore, $events);
+        self::assertTrue($validator->validate($rollback->data, $registry->get('config.rollback')->metadata()->outputSchema)->isValid());
+    }
+
     /**
      * @param array<array-key, mixed>|null $diff
      */

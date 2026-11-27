@@ -11,7 +11,7 @@ use PhrameCms\Config\Exception\ConfigException;
  */
 final class ConfigOperationSchemas
 {
-    public const string CONFIG_NAME_PATTERN = '^[a-z0-9_]+(\.[a-z0-9_]+)+$';
+    public const string CONFIG_NAME_PATTERN = '^[a-z0-9_]+(\.[a-z0-9_]+)+$(?!\n)';
 
     /**
      * @return array<string, mixed>
