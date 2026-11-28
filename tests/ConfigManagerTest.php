@@ -7,6 +7,7 @@ namespace PhrameCms\Config\Tests;
 use DateTimeImmutable;
 use DateTimeZone;
 use PHPUnit\Framework\TestCase;
+use PhrameCms\Config\Canonicalizer;
 use PhrameCms\Config\ConfigDiffer;
 use PhrameCms\Config\ConfigManager;
 use PhrameCms\Config\Contract\ConfigSchemaProviderInterface;
@@ -540,11 +541,12 @@ final class ConfigManagerTest extends TestCase
         self::assertSame('delete', $events[$eventsBeforeDelete]->operation);
         self::assertSame('Before config.delete "system.site"', $snapshots->get($liveDelete->snapshotId)?->reason);
 
-        // Invalid names throw InvalidConfigNameException across validate, diff, delete
+        // Invalid names throw InvalidConfigNameException across validate, diff, delete, hash
         foreach ([
             fn() => $manager->validate('../bad', []),
             fn() => $manager->diff(['../bad' => []]),
             fn() => $manager->delete('../bad'),
+            fn() => $manager->hash('../bad', []),
         ] as $call) {
             try {
                 $call();
@@ -642,6 +644,117 @@ final class ConfigManagerTest extends TestCase
             'a.update' => ['v' => 1],
             'z.delete' => ['v' => 1],
         ], $storage->readAll());
+    }
+
+    public function testExportAndHashPreserveSchemaEmptyObjectsEvenWhenSyncStorageHasNoProviders(): void
+    {
+        $storage = new InMemoryConfigStorage();
+        $syncStorage = new FileConfigStorage($this->tempDir);
+        $snapshots = new InMemorySnapshotStore();
+        $events = [];
+
+        $providers = [
+            $this->schemaProvider('field.instance.', [
+                'type' => 'object',
+                'properties' => [
+                    'constraints' => ['type' => 'object'],
+                    'permissions' => ['type' => 'array'],
+                ],
+            ]),
+            $this->schemaProvider('field.instance.', [
+                'type' => 'object',
+                'properties' => [
+                    'settings' => ['type' => 'object'],
+                    'items' => [
+                        'type' => 'array',
+                        'items' => [
+                            'type' => 'object',
+                            'properties' => [
+                                'meta' => ['type' => 'object'],
+                            ],
+                        ],
+                    ],
+                ],
+            ]),
+        ];
+
+        $manager = $this->createManager($storage, $snapshots, $providers, $events, syncStorage: $syncStorage);
+
+        $setResult = $manager->set('field.instance.node.article.body', [
+            'z' => ['b' => 2, 'a' => 1],
+            'constraints' => [],
+            'settings' => [],
+            'permissions' => [],
+            'items' => [['meta' => []]],
+        ]);
+        $manager->set('unmatched.config', ['nested' => []]);
+
+        $exportResult = $manager->export();
+        self::assertCount(2, $exportResult->diff->created);
+
+        $fieldFile = $this->tempDir . DIRECTORY_SEPARATOR . 'field.instance.node.article.body.json';
+        $unmatchedFile = $this->tempDir . DIRECTORY_SEPARATOR . 'unmatched.config.json';
+
+        $fieldJson = file_get_contents($fieldFile);
+        self::assertIsString($fieldJson);
+        self::assertStringContainsString('"constraints": {}', $fieldJson);
+        self::assertStringContainsString('"settings": {}', $fieldJson);
+        self::assertStringContainsString('"permissions": []', $fieldJson);
+        self::assertStringContainsString('"meta": {}', $fieldJson);
+
+        // Hash parity between ConfigManager::set(), ConfigManager::hash(), and exported file
+        self::assertSame(hash_file('sha256', $fieldFile), $setResult->afterHash);
+        self::assertSame(
+            $setResult->afterHash,
+            $manager->hash('field.instance.node.article.body', $manager->get('field.instance.node.article.body') ?? []),
+        );
+
+        $unmatchedJson = file_get_contents($unmatchedFile);
+        self::assertIsString($unmatchedJson);
+        self::assertStringContainsString('"nested": []', $unmatchedJson);
+
+        // Diff against sync is immediately empty
+        self::assertTrue($manager->diffWithSync()->isEmpty());
+        self::assertSame(
+            Canonicalizer::hash($storage->readAll()),
+            $exportResult->afterHash,
+        );
+    }
+
+    public function testSetAndExportPreserveNumericKeyedObjectMaps(): void
+    {
+        $storage = new InMemoryConfigStorage();
+        $syncStorage = new FileConfigStorage($this->tempDir);
+        $snapshots = new InMemorySnapshotStore();
+        $events = [];
+
+        $providers = [
+            $this->schemaProvider('numeric.', [
+                'type' => 'object',
+                'properties' => [
+                    'numericMap' => ['type' => 'object'],
+                    'nestedNumericObjMap' => [
+                        'type' => 'object',
+                        'additionalProperties' => ['type' => 'object'],
+                    ],
+                ],
+            ]),
+        ];
+
+        $manager = $this->createManager($storage, $snapshots, $providers, $events, syncStorage: $syncStorage);
+
+        $setResult = $manager->set('numeric.item', [
+            'numericMap' => [1 => 'b', 0 => 'a'],
+            'nestedNumericObjMap' => [1 => [], 0 => []],
+        ]);
+        $manager->export();
+
+        $exportedFile = $this->tempDir . DIRECTORY_SEPARATOR . 'numeric.item.json';
+        $exportedJson = file_get_contents($exportedFile);
+        self::assertIsString($exportedJson);
+        self::assertStringContainsString("\"numericMap\": {\n        \"0\": \"a\",\n        \"1\": \"b\"\n    }", $exportedJson);
+        self::assertStringContainsString("\"nestedNumericObjMap\": {\n        \"0\": {},\n        \"1\": {}\n    }", $exportedJson);
+        self::assertSame(hash_file('sha256', $exportedFile), $setResult->afterHash);
     }
 
     /**

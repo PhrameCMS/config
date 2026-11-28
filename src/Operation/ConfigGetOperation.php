@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace PhrameCms\Config\Operation;
 
-use PhrameCms\Config\Canonicalizer;
 use PhrameCms\Config\ConfigManager;
 use PhrameCms\Config\Exception\ConfigException;
 use PhrameCms\Core\Contract\OperationInterface;
@@ -84,7 +83,7 @@ final readonly class ConfigGetOperation implements OperationInterface
             );
         }
 
-        $hash = Canonicalizer::hash($data);
+        $hash = $this->manager->hash($name, $data);
 
         return new OperationResult(
             data: [

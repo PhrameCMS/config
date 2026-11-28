@@ -999,6 +999,171 @@ final class ConfigModuleOperationBusTest extends TestCase
         self::assertTrue($validator->validate($rollback->data, $registry->get('config.rollback')->metadata()->outputSchema)->isValid());
     }
 
+    public function testSchemaGuidedEmptyObjectRoundTripHasZeroDiffAndIdenticalHashes(): void
+    {
+        $connection = new InMemoryConnection();
+        $auditLogger = new InMemoryAuditLogger();
+        /** @var ArrayObject<int, ConfigChangedEvent> $events */
+        $events = new ArrayObject();
+
+        $fieldSchema = $this->schemaProvider('field.instance.', [
+            '$defs' => [
+                'ConstraintMap' => ['type' => 'object'],
+            ],
+            'type' => 'object',
+            'required' => ['settings', 'constraints', 'permissions', 'items'],
+            'properties' => [
+                'settings' => ['type' => 'object'],
+                'constraints' => ['$ref' => '#/$defs/ConstraintMap'],
+                'permissions' => ['type' => 'array'],
+                'items' => [
+                    'type' => 'array',
+                    'items' => [
+                        'type' => 'object',
+                        'properties' => [
+                            'config' => ['type' => 'object'],
+                        ],
+                    ],
+                ],
+                'meta' => [
+                    'type' => 'object',
+                    'additionalProperties' => ['type' => 'object'],
+                ],
+            ],
+            'additionalProperties' => false,
+        ]);
+
+        $kernel = new Kernel([
+            new ConfigModule(
+                storage: new DatabaseConfigStorage($connection),
+                snapshotStore: new DatabaseSnapshotStore($connection),
+                syncStorage: new FileConfigStorage($this->syncDir),
+            ),
+            $this->appModule($auditLogger, $events, [$fieldSchema]),
+        ]);
+        $kernel->boot();
+
+        $bus = $kernel->container()->get(OperationBus::class);
+        self::assertInstanceOf(OperationBus::class, $bus);
+
+        $actor = $this->actor('agent:schema-tester', [
+            'config.read',
+            'config.write',
+            'config.export',
+            'config.import',
+        ]);
+
+        $setResult = $bus->execute(new OperationRequest(
+            operation: 'config.set',
+            input: [
+                'name' => 'field.instance.node.article.body',
+                'data' => [
+                    'settings' => [],
+                    'constraints' => [],
+                    'permissions' => [],
+                    'items' => [
+                        ['z' => 1, 'a' => 2, 'config' => []],
+                    ],
+                    'meta' => [
+                        'z_prop' => [],
+                        'a_prop' => ['nested_z' => 1, 'nested_a' => 2],
+                    ],
+                ],
+            ],
+            context: new ExecutionContext($actor, 'corr-rt-set'),
+        ));
+        self::assertNotNull($setResult->afterHash);
+
+        $getResult = $bus->execute(new OperationRequest(
+            operation: 'config.get',
+            input: ['name' => 'field.instance.node.article.body'],
+            context: new ExecutionContext($actor, 'corr-rt-get'),
+        ));
+        self::assertSame($setResult->afterHash, $getResult->data['hash']);
+        self::assertSame($setResult->afterHash, $getResult->afterHash);
+
+        // 1. Export to configured sync directory
+        $exportSync = $bus->execute(new OperationRequest(
+            operation: 'config.export',
+            input: [],
+            context: new ExecutionContext($actor, 'corr-rt-export-sync'),
+        ));
+
+        $syncFile = $this->syncDir . '/field.instance.node.article.body.json';
+        self::assertFileExists($syncFile);
+        $syncRaw = file_get_contents($syncFile);
+        self::assertIsString($syncRaw);
+        self::assertStringContainsString('"settings": {}', $syncRaw);
+        self::assertStringContainsString('"constraints": {}', $syncRaw);
+        self::assertStringContainsString('"permissions": []', $syncRaw);
+        self::assertStringContainsString('"config": {}', $syncRaw);
+        self::assertStringContainsString('"z_prop": {}', $syncRaw);
+        self::assertSame(hash_file('sha256', $syncFile), $setResult->afterHash);
+
+        // Verify nested key sorting
+        $decodedSync = json_decode($syncRaw, false, 512, JSON_THROW_ON_ERROR);
+        self::assertInstanceOf(stdClass::class, $decodedSync);
+        self::assertIsArray($decodedSync->items);
+        self::assertInstanceOf(stdClass::class, $decodedSync->items[0]);
+        self::assertSame(['a', 'config', 'z'], array_keys(get_object_vars($decodedSync->items[0])));
+        self::assertInstanceOf(stdClass::class, $decodedSync->meta);
+        self::assertSame(['a_prop', 'z_prop'], array_keys(get_object_vars($decodedSync->meta)));
+        self::assertInstanceOf(stdClass::class, $decodedSync->meta->a_prop);
+        self::assertSame(['nested_a', 'nested_z'], array_keys(get_object_vars($decodedSync->meta->a_prop)));
+
+        // 2. Export to explicit directory (ephemeral FileConfigStorage inside ConfigExportOperation)
+        $explicitDir = $this->syncDir . '-explicit';
+        try {
+            $exportDir = $bus->execute(new OperationRequest(
+                operation: 'config.export',
+                input: ['directory' => $explicitDir],
+                context: new ExecutionContext($actor, 'corr-rt-export-dir'),
+            ));
+            $explicitFile = $explicitDir . '/field.instance.node.article.body.json';
+            self::assertFileExists($explicitFile);
+            self::assertSame($syncRaw, file_get_contents($explicitFile));
+            self::assertSame($exportSync->afterHash, $exportDir->afterHash);
+
+            // 3. Immediate config.diff (sync & explicit directory) reports zero changes
+            $diffSync = $bus->execute(new OperationRequest(
+                operation: 'config.diff',
+                input: [],
+                context: new ExecutionContext($actor, 'corr-rt-diff-sync'),
+            ));
+            self::assertTrue($diffSync->data['empty']);
+            self::assertSame(['created' => [], 'updated' => [], 'deleted' => []], $diffSync->diff);
+
+            $diffDir = $bus->execute(new OperationRequest(
+                operation: 'config.diff',
+                input: ['directory' => $explicitDir],
+                context: new ExecutionContext($actor, 'corr-rt-diff-dir'),
+            ));
+            self::assertTrue($diffDir->data['empty']);
+
+            // 4. Immediate config.import --dry-run (sync & explicit directory) reports zero changes and identical hashes
+            $importDrySync = $bus->execute(new OperationRequest(
+                operation: 'config.import',
+                input: [],
+                context: new ExecutionContext($actor, 'corr-rt-import-dry-sync', dryRun: true),
+            ));
+            self::assertFalse($importDrySync->data['changed']);
+            self::assertSame(['created' => [], 'updated' => [], 'deleted' => []], $importDrySync->diff);
+            self::assertSame($exportSync->afterHash, $importDrySync->beforeHash);
+            self::assertSame($exportSync->afterHash, $importDrySync->afterHash);
+
+            $importDryDir = $bus->execute(new OperationRequest(
+                operation: 'config.import',
+                input: ['directory' => $explicitDir],
+                context: new ExecutionContext($actor, 'corr-rt-import-dry-dir', dryRun: true),
+            ));
+            self::assertFalse($importDryDir->data['changed']);
+            self::assertSame($exportDir->afterHash, $importDryDir->beforeHash);
+            self::assertSame($exportDir->afterHash, $importDryDir->afterHash);
+        } finally {
+            $this->removeDirectory($explicitDir);
+        }
+    }
+
     /**
      * @param array<array-key, mixed>|null $diff
      */

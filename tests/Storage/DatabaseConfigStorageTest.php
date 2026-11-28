@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PhrameCms\Config\Tests\Storage;
 
 use PHPUnit\Framework\TestCase;
+use PhrameCms\Config\Canonicalizer;
 use PhrameCms\Config\Storage\DatabaseConfigStorage;
 use PhrameCms\Database\Driver\InMemoryConnection;
 
@@ -42,5 +43,36 @@ final class DatabaseConfigStorageTest extends TestCase
         });
 
         self::assertSame(['name' => 'Updated'], $storage->read('system.site'));
+    }
+
+    public function testWriteWithSchemasStoresSchemaGuidedJsonAndMatchingHash(): void
+    {
+        $connection = new InMemoryConnection();
+        $storage = new DatabaseConfigStorage($connection);
+
+        $schema = [
+            'type' => 'object',
+            'properties' => [
+                'settings' => ['type' => 'object'],
+                'permissions' => ['type' => 'array'],
+            ],
+        ];
+        $data = [
+            'settings' => [],
+            'permissions' => [],
+        ];
+
+        $storage->writeWithSchemas('field.storage.node.body', $data, [$schema]);
+
+        $row = $connection->query()
+            ->table(DatabaseConfigStorage::DEFAULT_TABLE)
+            ->select('data', 'hash')
+            ->where('name', '=', 'field.storage.node.body')
+            ->first();
+
+        self::assertIsArray($row);
+        self::assertSame(Canonicalizer::encode($data, $schema), $row['data']);
+        self::assertSame(Canonicalizer::hash($data, $schema), $row['hash']);
+        self::assertSame(['permissions' => [], 'settings' => []], $storage->read('field.storage.node.body'));
     }
 }

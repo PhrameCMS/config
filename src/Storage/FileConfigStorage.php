@@ -7,15 +7,22 @@ namespace PhrameCms\Config\Storage;
 use DirectoryIterator;
 use PhrameCms\Config\Canonicalizer;
 use PhrameCms\Config\ConfigNameValidator;
-use PhrameCms\Config\Contract\ConfigStorageInterface;
+use PhrameCms\Config\Contract\ConfigSchemaProviderInterface;
+use PhrameCms\Config\Contract\SchemaAwareConfigStorageInterface;
 use PhrameCms\Config\Exception\ConfigException;
 use PhrameCms\Config\Exception\InvalidConfigNameException;
+use PhrameCms\Config\SchemaRegistry;
 
-final class FileConfigStorage implements ConfigStorageInterface
+final class FileConfigStorage implements SchemaAwareConfigStorageInterface
 {
     private readonly string $directory;
 
-    public function __construct(string $directory)
+    private readonly SchemaRegistry $schemaRegistry;
+
+    /**
+     * @param iterable<ConfigSchemaProviderInterface> $schemaProviders
+     */
+    public function __construct(string $directory, iterable $schemaProviders = [])
     {
         $trimmed = rtrim($directory, "/\\");
         if ($trimmed === '') {
@@ -27,6 +34,7 @@ final class FileConfigStorage implements ConfigStorageInterface
         }
 
         $this->directory = $trimmed;
+        $this->schemaRegistry = new SchemaRegistry($schemaProviders);
     }
 
     public function exists(string $name): bool
@@ -52,8 +60,13 @@ final class FileConfigStorage implements ConfigStorageInterface
 
     public function write(string $name, array $data): void
     {
+        $this->writeWithSchemas($name, $data, $this->schemaRegistry->schemasFor($name));
+    }
+
+    public function writeWithSchemas(string $name, array $data, array $schemas): void
+    {
         $path = $this->pathFor($name);
-        $json = Canonicalizer::encode($data);
+        $json = Canonicalizer::encodeWithSchemas($data, $schemas);
         $this->ensureDirectoryExists();
 
         $written = file_put_contents($path, $json, LOCK_EX);

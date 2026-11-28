@@ -6,9 +6,11 @@ namespace PhrameCms\Config\Tests\Storage;
 
 use PHPUnit\Framework\TestCase;
 use PhrameCms\Config\Canonicalizer;
+use PhrameCms\Config\Contract\ConfigSchemaProviderInterface;
 use PhrameCms\Config\Exception\ConfigException;
 use PhrameCms\Config\Exception\InvalidConfigNameException;
 use PhrameCms\Config\Storage\FileConfigStorage;
+use stdClass;
 
 final class FileConfigStorageTest extends TestCase
 {
@@ -152,6 +154,74 @@ final class FileConfigStorageTest extends TestCase
     {
         $this->expectException(ConfigException::class);
         new FileConfigStorage('');
+    }
+
+    public function testWritesSchemaGuidedEmptyObjectsAndKeepsEmptyArrays(): void
+    {
+        $provider = new readonly class implements ConfigSchemaProviderInterface {
+            public function prefix(): string
+            {
+                return 'field.instance.';
+            }
+
+            public function schema(): array
+            {
+                return [
+                    'type' => 'object',
+                    'properties' => [
+                        'settings' => ['type' => 'object'],
+                        'constraints' => ['type' => 'object'],
+                        'permissions' => ['type' => 'array'],
+                        'items' => [
+                            'type' => 'array',
+                            'items' => [
+                                'type' => 'object',
+                                'properties' => [
+                                    'options' => ['type' => 'object'],
+                                ],
+                            ],
+                        ],
+                    ],
+                ];
+            }
+        };
+
+        $storage = new FileConfigStorage($this->tempDir, [$provider]);
+        $storage->write('field.instance.node.article.body', [
+            'z_extra' => ['b' => 2, 'a' => 1],
+            'settings' => [],
+            'constraints' => [],
+            'permissions' => [],
+            'items' => [['options' => []]],
+        ]);
+        $storage->write('unmatched.item', ['nested' => []]);
+
+        $matchedJson = file_get_contents($this->tempDir . DIRECTORY_SEPARATOR . 'field.instance.node.article.body.json');
+        self::assertIsString($matchedJson);
+        self::assertStringContainsString('"settings": {}', $matchedJson);
+        self::assertStringContainsString('"constraints": {}', $matchedJson);
+        self::assertStringContainsString('"permissions": []', $matchedJson);
+        self::assertStringContainsString('"options": {}', $matchedJson);
+        $decodedMatched = json_decode($matchedJson, false, 512, JSON_THROW_ON_ERROR);
+        self::assertInstanceOf(stdClass::class, $decodedMatched);
+        self::assertSame(
+            ['constraints', 'items', 'permissions', 'settings', 'z_extra'],
+            array_keys(get_object_vars($decodedMatched)),
+        );
+        self::assertSame(
+            [
+                'constraints' => [],
+                'items' => [['options' => []]],
+                'permissions' => [],
+                'settings' => [],
+                'z_extra' => ['a' => 1, 'b' => 2],
+            ],
+            $storage->read('field.instance.node.article.body'),
+        );
+
+        $unmatchedJson = file_get_contents($this->tempDir . DIRECTORY_SEPARATOR . 'unmatched.item.json');
+        self::assertIsString($unmatchedJson);
+        self::assertStringContainsString('"nested": []', $unmatchedJson);
     }
 
     private static function removeDirectory(string $dir): void

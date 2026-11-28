@@ -7,7 +7,7 @@ namespace PhrameCms\Config\Storage;
 use DateTimeInterface;
 use PhrameCms\Config\Canonicalizer;
 use PhrameCms\Config\ConfigNameValidator;
-use PhrameCms\Config\Contract\ConfigStorageInterface;
+use PhrameCms\Config\Contract\SchemaAwareConfigStorageInterface;
 use PhrameCms\Config\Exception\ConfigException;
 use PhrameCms\Core\Clock\SystemClock;
 use PhrameCms\Database\Contract\ConnectionInterface;
@@ -15,7 +15,7 @@ use PhrameCms\Database\Schema\ColumnType;
 use PhrameCms\Database\Schema\TableBlueprint;
 use Psr\Clock\ClockInterface;
 
-final class DatabaseConfigStorage implements ConfigStorageInterface
+final class DatabaseConfigStorage implements SchemaAwareConfigStorageInterface
 {
     public const string DEFAULT_TABLE = 'phrame_config';
 
@@ -104,10 +104,15 @@ final class DatabaseConfigStorage implements ConfigStorageInterface
 
     public function write(string $name, array $data): void
     {
+        $this->writeWithSchemas($name, $data, []);
+    }
+
+    public function writeWithSchemas(string $name, array $data, array $schemas): void
+    {
         ConfigNameValidator::assertValid($name);
         $this->ensureSchema();
 
-        $json = Canonicalizer::encode($data);
+        $json = Canonicalizer::encodeWithSchemas($data, $schemas);
         $hash = hash('sha256', $json);
         $updatedAt = $this->clock->now()->format(DateTimeInterface::ATOM);
 

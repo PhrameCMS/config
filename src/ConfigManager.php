@@ -6,6 +6,7 @@ namespace PhrameCms\Config;
 
 use PhrameCms\Config\Contract\ConfigSchemaProviderInterface;
 use PhrameCms\Config\Contract\ConfigStorageInterface;
+use PhrameCms\Config\Contract\SchemaAwareConfigStorageInterface;
 use PhrameCms\Config\Contract\SnapshotStoreInterface;
 use PhrameCms\Config\Event\ConfigChangedEvent;
 use PhrameCms\Config\Exception\ConfigException;
@@ -20,8 +21,7 @@ use Throwable;
 
 final class ConfigManager
 {
-    /** @var list<ConfigSchemaProviderInterface> */
-    private readonly array $schemaProviders;
+    private readonly SchemaRegistry $schemaRegistry;
 
     /**
      * @param iterable<ConfigSchemaProviderInterface> $schemaProviders
@@ -36,12 +36,7 @@ final class ConfigManager
         private readonly ClockInterface $clock = new SystemClock(),
         private readonly ?ConfigStorageInterface $syncStorage = null,
     ) {
-        $providers = [];
-        foreach ($schemaProviders as $provider) {
-            $providers[] = $provider;
-        }
-
-        $this->schemaProviders = $providers;
+        $this->schemaRegistry = new SchemaRegistry($schemaProviders);
     }
 
     public function hasSyncStorage(): bool
@@ -89,13 +84,28 @@ final class ConfigManager
     {
         ConfigNameValidator::assertValid($name);
 
-        $providers = $this->matchingSchemaProviders($name);
+        $providers = $this->schemaRegistry->matchingProviders($name);
         foreach ($providers as $provider) {
             $result = $this->schemaValidator->validate($data, $provider->schema());
             if (!$result->isValid()) {
                 throw ConfigValidationException::fromResult($name, $result);
             }
         }
+    }
+
+    /**
+     * Computes the deterministic SHA-256 hex digest for a configuration object using its matching schemas.
+     *
+     * @param array<string, mixed> $data
+     *
+     * @throws InvalidConfigNameException
+     * @throws ConfigException
+     */
+    public function hash(string $name, array $data): string
+    {
+        ConfigNameValidator::assertValid($name);
+
+        return Canonicalizer::hashWithSchemas($data, $this->schemaRegistry->schemasFor($name));
     }
 
     /**
@@ -177,8 +187,8 @@ final class ConfigManager
             [$name => $canonicalAfter],
         );
 
-        $beforeHash = $before !== null ? Canonicalizer::hash($before) : null;
-        $afterHash = Canonicalizer::hash($canonicalAfter);
+        $beforeHash = $before !== null ? $this->hash($name, $before) : null;
+        $afterHash = $this->hash($name, $canonicalAfter);
 
         if ($dryRun || $diff->isEmpty()) {
             return new ConfigMutationResult(
@@ -196,7 +206,7 @@ final class ConfigManager
             $reason ?? sprintf('Before config.set "%s"', $name),
         );
 
-        $this->storage->write($name, $canonicalAfter);
+        $this->writeToStorage($this->storage, $name, $canonicalAfter);
 
         $this->dispatchChangedEvent('set', $diff, $actorId, $snapshot->id);
 
@@ -227,7 +237,7 @@ final class ConfigManager
             [],
         );
 
-        $beforeHash = $before !== null ? Canonicalizer::hash($before) : null;
+        $beforeHash = $before !== null ? $this->hash($name, $before) : null;
 
         if ($dryRun || $diff->isEmpty()) {
             return new ConfigMutationResult(
@@ -483,45 +493,6 @@ final class ConfigManager
     }
 
     /**
-     * @return list<ConfigSchemaProviderInterface>
-     */
-    private function matchingSchemaProviders(string $name): array
-    {
-        $bestLength = -1;
-        $matched = [];
-
-        foreach ($this->schemaProviders as $provider) {
-            $prefix = $provider->prefix();
-            if (!$this->matchesPrefix($name, $prefix)) {
-                continue;
-            }
-
-            $length = strlen($prefix);
-            if ($length > $bestLength) {
-                $bestLength = $length;
-                $matched = [$provider];
-            } elseif ($length === $bestLength) {
-                $matched[] = $provider;
-            }
-        }
-
-        return $matched;
-    }
-
-    private function matchesPrefix(string $name, string $prefix): bool
-    {
-        if ($prefix === '' || $name === $prefix) {
-            return true;
-        }
-
-        if (str_ends_with($prefix, '.')) {
-            return str_starts_with($name, $prefix);
-        }
-
-        return str_starts_with($name, $prefix . '.');
-    }
-
-    /**
      * @param array<string, array<string, mixed>> $base
      *
      * @return array<string, array<string, mixed>>
@@ -563,7 +534,7 @@ final class ConfigManager
                     continue;
                 }
 
-                $storage->write($change->name, $change->after);
+                $this->writeToStorage($storage, $change->name, $change->after);
                 $appliedCreated[] = $change;
             }
 
@@ -572,7 +543,7 @@ final class ConfigManager
                     continue;
                 }
 
-                $storage->write($change->name, $change->after);
+                $this->writeToStorage($storage, $change->name, $change->after);
                 $appliedUpdated[] = $change;
             }
 
@@ -591,7 +562,7 @@ final class ConfigManager
             foreach ($appliedUpdated as $change) {
                 if ($change->before !== null) {
                     try {
-                        $storage->write($change->name, $change->before);
+                        $this->writeToStorage($storage, $change->name, $change->before);
                     } catch (Throwable) {
                     }
                 }
@@ -600,7 +571,7 @@ final class ConfigManager
             foreach ($appliedDeleted as $change) {
                 if ($change->before !== null) {
                     try {
-                        $storage->write($change->name, $change->before);
+                        $this->writeToStorage($storage, $change->name, $change->before);
                     } catch (Throwable) {
                     }
                 }
@@ -608,6 +579,20 @@ final class ConfigManager
 
             throw $e;
         }
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    private function writeToStorage(ConfigStorageInterface $storage, string $name, array $data): void
+    {
+        if ($storage instanceof SchemaAwareConfigStorageInterface) {
+            $storage->writeWithSchemas($name, $data, $this->schemaRegistry->schemasFor($name));
+
+            return;
+        }
+
+        $storage->write($name, $data);
     }
 
     private function dispatchChangedEvent(
