@@ -17,7 +17,7 @@ Configuration defines the structure of a PhrameCMS site (entity types, bundles, 
 
 ## Explicitly Out of Scope
 
-- Storing editorial content records (see [`phramecms/entity`](https://git.itsup.dk/PhrameCMS/entity))
+- Storing editorial content records (see [`phramecms/entity`](https://github.com/PhrameCMS/entity))
 - Secret/credential storage (secrets belong in environment variables or dedicated secret providers)
 
 ## Dependencies
@@ -28,4 +28,4 @@ Configuration defines the structure of a PhrameCMS site (entity types, bundles, 
 
 ## Ecosystem
 
-Part of the [PhrameCMS](https://git.itsup.dk/org/PhrameCMS) multi-repo suite. See [`PhrameCMS/cms`](https://git.itsup.dk/PhrameCMS/cms) for the starter distribution and architecture docs.
+Part of the [PhrameCMS](https://github.com/PhrameCMS) multi-repo suite. See [`PhrameCMS/cms`](https://github.com/PhrameCMS/cms) for the starter distribution and architecture docs.
