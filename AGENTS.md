@@ -15,9 +15,9 @@
 - No secret/credential storage (never persist API tokens or DB passwords in exported config)
 - No HTTP routing or MCP transport code (`phramecms/api`, `phramecms/mcp`)
 
-## Dependencies (Early `0.x` GitHub VCS)
-- `phramecms/core` via `https://github.com/PhrameCMS/core.git`
-- `phramecms/database` (optional adapter) via `https://github.com/PhrameCMS/database.git`
+## Dependencies
+- `phramecms/core` (`^0.1` via Packagist)
+- `phramecms/database` (optional adapter, `^0.1` via Packagist)
 
 ## Coding Standards
 - PHP `^8.5`, `declare(strict_types=1);` in every PHP file.
