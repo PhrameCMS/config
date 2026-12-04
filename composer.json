@@ -3,24 +3,14 @@
     "description": "Configuration Management (CMI) for PhrameCMS — pluggable storage, canonical JSON/YAML export, schema validation, dry-run diff, and atomic rollback.",
     "type": "library",
     "license": "MIT",
-    "repositories": [
-        {
-            "type": "vcs",
-            "url": "https://github.com/PhrameCMS/core.git"
-        },
-        {
-            "type": "vcs",
-            "url": "https://github.com/PhrameCMS/database.git"
-        }
-    ],
     "require": {
         "php": "^8.5",
-        "phramecms/core": "dev-main"
+        "phramecms/core": "^0.1"
     },
     "require-dev": {
         "friendsofphp/php-cs-fixer": "^3.95",
         "infection/infection": "^0.35.12",
-        "phramecms/database": "dev-main",
+        "phramecms/database": "^0.1",
         "phpstan/phpstan": "^2.1",
         "phpunit/phpunit": "^13.0",
         "spaze/phpstan-disallowed-calls": "^4.15"
@@ -36,6 +26,11 @@
     "autoload-dev": {
         "psr-4": {
             "PhrameCms\\Config\\Tests\\": "tests/"
+        }
+    },
+    "extra": {
+        "branch-alias": {
+            "dev-main": "0.1.x-dev"
         }
     },
     "config": {
