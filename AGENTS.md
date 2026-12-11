@@ -5,7 +5,7 @@
 ## Module Purpose
 `phramecms/config` provides Drupal-inspired Configuration Management (CMI) built for GitOps and safe AI-agent configuration mutations:
 - Pluggable `ConfigStorageInterface` (`DatabaseConfigStorage`, `FileConfigStorage`, `InMemoryConfigStorage`)
-- Deterministic canonical JSON/YAML export & import
+- Deterministic canonical JSON export & import
 - JSON Schema validation via `phrame.config_schema` tagged services
 - Dry-run diff preview, atomic transactional apply, immutable snapshots, and rollback
 - Core Operations: `config.list`, `config.get`, `config.set`, `config.delete`, `config.diff`, `config.export`, `config.import`, `config.snapshots`, `config.rollback`
@@ -16,8 +16,8 @@
 - No HTTP routing or MCP transport code (`phramecms/api`, `phramecms/mcp`)
 
 ## Dependencies
-- `phramecms/core` (`^0.1` via Packagist)
-- `phramecms/database` (optional adapter, `^0.1` via Packagist)
+- `phramecms/core` (`^0.2` via Packagist)
+- `phramecms/database` (optional adapter, `^0.2` via Packagist)
 
 ## Coding Standards
 - PHP `^8.5`, `declare(strict_types=1);` in every PHP file.
