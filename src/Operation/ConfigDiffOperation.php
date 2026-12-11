@@ -6,7 +6,6 @@ namespace PhrameCms\Config\Operation;
 
 use PhrameCms\Config\ConfigManager;
 use PhrameCms\Config\Exception\ConfigException;
-use PhrameCms\Config\Storage\FileConfigStorage;
 use PhrameCms\Core\Contract\OperationInterface;
 use PhrameCms\Core\Exception\ValidationException;
 use PhrameCms\Core\Operation\ExecutionContext;
@@ -25,12 +24,11 @@ final readonly class ConfigDiffOperation implements OperationInterface
     {
         return new OperationMetadata(
             name: 'config.diff',
-            description: 'Compute configuration diff between active storage and a sync directory, inline config map, or snapshot.',
+            description: 'Compute configuration diff between active storage and configured sync storage, an inline config map, or a snapshot.',
             inputSchema: [
                 'type' => 'object',
                 'properties' => [
                     'prefix' => ['type' => 'string'],
-                    'directory' => ['type' => 'string', 'minLength' => 1],
                     'configs' => [
                         'type' => 'object',
                         'additionalProperties' => ['type' => 'object'],
@@ -62,16 +60,14 @@ final readonly class ConfigDiffOperation implements OperationInterface
         }
 
         $hasConfigs = array_key_exists('configs', $input);
-        $hasDirectory = array_key_exists('directory', $input);
         $hasSnapshotId = array_key_exists('snapshot_id', $input);
 
-        $sourceCount = ($hasConfigs ? 1 : 0) + ($hasDirectory ? 1 : 0) + ($hasSnapshotId ? 1 : 0);
-        if ($sourceCount > 1) {
+        if ($hasConfigs && $hasSnapshotId) {
             throw ValidationException::fromResult(
                 ValidationResult::invalid([
                     new ValidationError(
                         path: '',
-                        message: 'Specify at most one of "configs", "directory", or "snapshot_id".',
+                        message: 'Specify at most one of "configs" or "snapshot_id".',
                         keyword: 'oneOf',
                     ),
                 ]),
@@ -89,14 +85,6 @@ final readonly class ConfigDiffOperation implements OperationInterface
                 prefix: $prefix,
             );
             $target = 'inline';
-        } elseif ($hasDirectory) {
-            $directory = $input['directory'];
-            if (!is_string($directory) || $directory === '') {
-                throw new ConfigException('Input "directory" must be a non-empty string.');
-            }
-
-            $diff = $this->manager->diffWithSync(new FileConfigStorage($directory), $prefix);
-            $target = $directory;
         } elseif ($hasSnapshotId) {
             $snapshotId = $input['snapshot_id'];
             if (!is_string($snapshotId) || $snapshotId === '') {

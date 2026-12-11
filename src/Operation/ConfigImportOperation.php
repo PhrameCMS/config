@@ -6,14 +6,10 @@ namespace PhrameCms\Config\Operation;
 
 use PhrameCms\Config\ConfigManager;
 use PhrameCms\Config\Exception\ConfigException;
-use PhrameCms\Config\Storage\FileConfigStorage;
 use PhrameCms\Core\Contract\OperationInterface;
-use PhrameCms\Core\Exception\ValidationException;
 use PhrameCms\Core\Operation\ExecutionContext;
 use PhrameCms\Core\Operation\OperationMetadata;
 use PhrameCms\Core\Operation\OperationResult;
-use PhrameCms\Core\Schema\ValidationError;
-use PhrameCms\Core\Schema\ValidationResult;
 
 final readonly class ConfigImportOperation implements OperationInterface
 {
@@ -25,7 +21,7 @@ final readonly class ConfigImportOperation implements OperationInterface
     {
         return new OperationMetadata(
             name: 'config.import',
-            description: 'Validate and atomically import configuration from an inline map or sync directory with dry-run support.',
+            description: 'Validate and atomically import configuration from an inline map or configured sync storage with dry-run support.',
             inputSchema: [
                 'type' => 'object',
                 'properties' => [
@@ -33,7 +29,6 @@ final readonly class ConfigImportOperation implements OperationInterface
                         'type' => 'object',
                         'additionalProperties' => ['type' => 'object'],
                     ],
-                    'directory' => ['type' => 'string', 'minLength' => 1],
                     'prefix' => ['type' => 'string'],
                     'delete_missing' => ['type' => 'boolean'],
                     'reason' => ['type' => 'string'],
@@ -70,19 +65,6 @@ final readonly class ConfigImportOperation implements OperationInterface
         }
 
         $hasConfigs = array_key_exists('configs', $input);
-        $hasDirectory = array_key_exists('directory', $input);
-
-        if ($hasConfigs && $hasDirectory) {
-            throw ValidationException::fromResult(
-                ValidationResult::invalid([
-                    new ValidationError(
-                        path: '',
-                        message: 'Specify either "configs" or "directory", not both.',
-                        keyword: 'oneOf',
-                    ),
-                ]),
-            );
-        }
 
         if (array_key_exists('delete_missing', $input) && !is_bool($input['delete_missing'])) {
             throw new ConfigException('Input "delete_missing" must be a boolean.');
@@ -104,22 +86,6 @@ final readonly class ConfigImportOperation implements OperationInterface
                 reason: $reason,
             );
             $target = 'inline';
-        } elseif ($hasDirectory) {
-            $directory = $input['directory'];
-            if (!is_string($directory) || $directory === '') {
-                throw new ConfigException('Input "directory" must be a non-empty string.');
-            }
-
-            $deleteMissing = (bool) ($input['delete_missing'] ?? true);
-            $result = $this->manager->importFromStorage(
-                source: new FileConfigStorage($directory),
-                actorId: $context->actor->id(),
-                dryRun: $context->dryRun,
-                deleteMissing: $deleteMissing,
-                prefix: $prefix,
-                reason: $reason,
-            );
-            $target = $directory;
         } else {
             $deleteMissing = (bool) ($input['delete_missing'] ?? true);
             $result = $this->manager->importFromStorage(
