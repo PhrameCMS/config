@@ -224,6 +224,43 @@ final class FileConfigStorageTest extends TestCase
         self::assertStringContainsString('"nested": []', $unmatchedJson);
     }
 
+    public function testWritesAtomicallyViaTempFileRenameAndLeavesNoStrayTempFilesOnSuccessOrFailure(): void
+    {
+        $storage = new FileConfigStorage($this->tempDir);
+        $filePath = $this->tempDir . DIRECTORY_SEPARATOR . 'system.site.json';
+
+        // Initial write creates target file with no stray temp files
+        $storage->write('system.site', ['name' => 'V1']);
+        self::assertFileExists($filePath);
+        self::assertSame(['.', '..', 'system.site.json'], scandir($this->tempDir));
+        $initialInode = fileinode($filePath);
+        self::assertIsInt($initialInode);
+
+        // Overwrite replaces file atomically via rename (new inode) and leaves no stray temp files
+        $storage->write('system.site', ['name' => 'V2']);
+        clearstatcache(true, $filePath);
+        $updatedInode = fileinode($filePath);
+        self::assertIsInt($updatedInode);
+        self::assertNotSame($initialInode, $updatedInode);
+        self::assertSame(['name' => 'V2'], $storage->read('system.site'));
+        self::assertSame(['.', '..', 'system.site.json'], scandir($this->tempDir));
+
+        // Simulate atomic replace failure (target path occupied by a directory causes rename() to fail even as root)
+        $blockingDir = $this->tempDir . DIRECTORY_SEPARATOR . 'blocked.config.json';
+        self::assertTrue(mkdir($blockingDir));
+
+        try {
+            $storage->write('blocked.config', ['name' => 'ShouldFail']);
+            self::fail('Expected ConfigException when atomic rename fails.');
+        } catch (ConfigException $e) {
+            self::assertStringContainsString('Failed to atomically replace configuration file', $e->getMessage());
+        }
+
+        // Temp file was cleaned up and existing files remain intact
+        self::assertSame(['.', '..', 'blocked.config.json', 'system.site.json'], scandir($this->tempDir));
+        self::assertSame(['name' => 'V2'], $storage->read('system.site'));
+    }
+
     private static function removeDirectory(string $dir): void
     {
         if (!is_dir($dir)) {
