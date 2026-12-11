@@ -508,4 +508,26 @@ final class CanonicalizerTest extends TestCase
         self::assertInstanceOf(stdClass::class, $decoded->{'\\/foo'});
         self::assertInstanceOf(stdClass::class, $decoded->{'åäö'});
     }
+
+    public function testPatternPropertiesDollarAnchorDoesNotMatchTrailingNewline(): void
+    {
+        $schema = [
+            'type' => 'object',
+            'patternProperties' => [
+                '^item_[a-z]+$' => ['type' => 'object'],
+            ],
+        ];
+
+        $json = Canonicalizer::encode([
+            'item_ok' => [],
+            "item_ok\n" => [],
+            "item_ok\r\n" => [],
+        ], $schema);
+
+        $decoded = json_decode($json, false, 512, JSON_THROW_ON_ERROR);
+        self::assertInstanceOf(stdClass::class, $decoded);
+        self::assertInstanceOf(stdClass::class, $decoded->item_ok);
+        self::assertSame([], $decoded->{"item_ok\n"});
+        self::assertSame([], $decoded->{"item_ok\r\n"});
+    }
 }

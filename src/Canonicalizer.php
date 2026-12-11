@@ -418,6 +418,6 @@ final class Canonicalizer
             $escaped .= $char;
         }
 
-        return '/' . $escaped . '/u';
+        return '/' . $escaped . '/uD';
     }
 }
