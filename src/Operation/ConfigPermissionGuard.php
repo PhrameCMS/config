@@ -24,17 +24,13 @@ final class ConfigPermissionGuard
      * @throws AuthorizationException
      */
     public static function assertAllowed(
-        ?PolicyEnforcerInterface $policyEnforcer,
+        PolicyEnforcerInterface $policyEnforcer,
         ExecutionContext $context,
         string $operation,
         string $configName,
         string $action,
         array $input,
     ): void {
-        if ($policyEnforcer === null) {
-            return;
-        }
-
         ConfigNameValidator::assertValid($configName);
 
         $coarsePermission = sprintf('config.%s', $action);

@@ -236,9 +236,7 @@ final class ConfigModule implements ModuleInterface
                 $operationClass,
                 static fn(ContainerInterface $container): object => new $operationClass(
                     self::resolveTyped($container, ConfigManager::class),
-                    $container->has(PolicyEnforcerInterface::class)
-                        ? self::resolveTyped($container, PolicyEnforcerInterface::class)
-                        : null,
+                    self::resolveTyped($container, PolicyEnforcerInterface::class),
                 ),
                 [OperationRegistry::OPERATION_TAG],
             );
