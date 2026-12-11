@@ -70,16 +70,17 @@ final class FileConfigStorage implements SchemaAwareConfigStorageInterface
         $json = Canonicalizer::encodeWithSchemas($data, $schemas);
         $this->ensureDirectoryExists();
 
-        $tempPath = $this->directory . DIRECTORY_SEPARATOR . '.' . $name . '.' . bin2hex(random_bytes(8)) . '.tmp';
-        $handle = @fopen($tempPath, 'xb');
-        if ($handle === false) {
-            throw new ConfigException(sprintf('Failed to create temporary configuration file "%s".', $tempPath));
-        }
+        $tempPath = sprintf(
+            '%s%s.%s.%s.tmp',
+            $this->directory,
+            DIRECTORY_SEPARATOR,
+            $name,
+            bin2hex(random_bytes(8)),
+        );
 
         try {
-            $written = @fwrite($handle, $json);
-            $closed = @fclose($handle);
-            if ($written !== strlen($json) || !$closed) {
+            $written = @file_put_contents($tempPath, $json);
+            if ($written !== strlen($json)) {
                 throw new ConfigException(sprintf('Failed to write configuration file "%s".', $path));
             }
 
