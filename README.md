@@ -10,10 +10,16 @@
 
 Drupal-inspired Configuration Management (CMI) module for **PhrameCMS**, built for deterministic GitOps and safe AI-agent configuration mutations.
 
+## Installation
+
+```bash
+composer require phramecms/config
+```
+
 ## Responsibilities
 
-- **Active Config Store**: Pluggable backend (`DatabaseConfigStorage` via `phramecms/database` or `FileConfigStorage`) for storing named configuration objects (e.g., `entity.type.content`, `entity.bundle.content.article`, `field.storage.content.field_summary`).
-- **Deterministic Export & Import**: Export active configuration to canonical, sorted JSON/YAML sync files and import from sync directories with stable diffs.
+- **Active Config Store**: Pluggable backend (`DatabaseConfigStorage` via `phramecms/database`, `FileConfigStorage`, or `InMemoryConfigStorage`) for storing named configuration objects (e.g., `entity.type.content`, `entity.bundle.content.article`, `field.storage.content.field_summary`).
+- **Deterministic Export & Import**: Export active configuration to canonical, sorted JSON sync files (`.json`) and import from configured sync storage with stable diffs.
 - **JSON Schema Validation**: Every configuration namespace registers a JSON Schema via service tags (`phrame.config_schema`); invalid config is rejected before persisting.
 - **Dry-Run & Diff Preview**: Inspect exact additions, modifications, and deletions before mutating active configuration.
 - **Atomic Apply with Snapshots & Rollback**: Every mutation creates an immutable snapshot ID so human operators or AI agents can roll back cleanly (`config.rollback`).
@@ -31,8 +37,16 @@ Configuration defines the structure of a PhrameCMS site (entity types, bundles, 
 ## Dependencies
 
 - PHP `^8.5`
-- `phramecms/core`
-- `phramecms/database` (optional when using filesystem-only storage)
+- `phramecms/core` (`^0.2`)
+- `phramecms/database` (`^0.2`, optional when using filesystem or in-memory storage)
+
+## Local Verification
+
+```bash
+composer check
+```
+
+Runs PHP syntax linting, PHPStan (`max`), PHP-CS-Fixer (`--dry-run`), and the PHPUnit test suite.
 
 ## Ecosystem
 

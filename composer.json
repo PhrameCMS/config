@@ -1,6 +1,6 @@
 {
     "name": "phramecms/config",
-    "description": "Configuration Management (CMI) for PhrameCMS — pluggable storage, canonical JSON/YAML export, schema validation, dry-run diff, and atomic rollback.",
+    "description": "Configuration Management (CMI) for PhrameCMS — pluggable storage, canonical JSON export, schema validation, dry-run diff, and atomic rollback.",
     "type": "library",
     "license": "MIT",
     "require": {
