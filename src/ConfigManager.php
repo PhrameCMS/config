@@ -8,6 +8,7 @@ use PhrameCms\Config\Contract\ConfigSchemaProviderInterface;
 use PhrameCms\Config\Contract\ConfigStorageInterface;
 use PhrameCms\Config\Contract\SchemaAwareConfigStorageInterface;
 use PhrameCms\Config\Contract\SnapshotStoreInterface;
+use PhrameCms\Config\Contract\TransactionalConfigStorageInterface;
 use PhrameCms\Config\Event\ConfigChangedEvent;
 use PhrameCms\Config\Exception\ConfigException;
 use PhrameCms\Config\Exception\ConfigValidationException;
@@ -524,6 +525,28 @@ final class ConfigManager
 
     private function applyDiffAtomically(ConfigStorageInterface $storage, ConfigDiff $diff): void
     {
+        if ($storage instanceof TransactionalConfigStorageInterface) {
+            $storage->transactional(function () use ($storage, $diff): void {
+                foreach ($diff->created as $change) {
+                    if ($change->after !== null) {
+                        $this->writeToStorage($storage, $change->name, $change->after);
+                    }
+                }
+
+                foreach ($diff->updated as $change) {
+                    if ($change->after !== null) {
+                        $this->writeToStorage($storage, $change->name, $change->after);
+                    }
+                }
+
+                foreach ($diff->deleted as $change) {
+                    $storage->delete($change->name);
+                }
+            });
+
+            return;
+        }
+
         $appliedCreated = [];
         $appliedUpdated = [];
         $appliedDeleted = [];
