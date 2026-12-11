@@ -8,14 +8,16 @@ use DateTimeInterface;
 use PhrameCms\Config\Canonicalizer;
 use PhrameCms\Config\ConfigNameValidator;
 use PhrameCms\Config\Contract\SchemaAwareConfigStorageInterface;
+use PhrameCms\Config\Contract\TransactionalConfigStorageInterface;
 use PhrameCms\Config\Exception\ConfigException;
 use PhrameCms\Core\Clock\SystemClock;
 use PhrameCms\Database\Contract\ConnectionInterface;
+use PhrameCms\Database\Exception\UniqueConstraintViolationException;
 use PhrameCms\Database\Schema\ColumnType;
 use PhrameCms\Database\Schema\TableBlueprint;
 use Psr\Clock\ClockInterface;
 
-final class DatabaseConfigStorage implements SchemaAwareConfigStorageInterface
+final class DatabaseConfigStorage implements SchemaAwareConfigStorageInterface, TransactionalConfigStorageInterface
 {
     public const string DEFAULT_TABLE = 'phrame_config';
 
@@ -59,6 +61,17 @@ final class DatabaseConfigStorage implements SchemaAwareConfigStorageInterface
         }
 
         $this->schemaEnsured = true;
+    }
+
+    public function transactional(callable $callback): mixed
+    {
+        $this->ensureSchema();
+
+        if ($this->connection->inTransaction()) {
+            return $callback();
+        }
+
+        return $this->connection->transactional(static fn() => $callback());
     }
 
     public function exists(string $name): bool
@@ -116,40 +129,62 @@ final class DatabaseConfigStorage implements SchemaAwareConfigStorageInterface
         $hash = hash('sha256', $json);
         $updatedAt = $this->clock->now()->format(DateTimeInterface::ATOM);
 
-        $persist = function () use ($name, $json, $hash, $updatedAt): void {
-            $existing = $this->connection->query()
+        $update = function () use ($name, $json, $hash, $updatedAt): void {
+            $this->connection->query()
                 ->table($this->tableName)
-                ->select('name')
                 ->where('name', '=', $name)
-                ->first();
+                ->update([
+                    'data' => $json,
+                    'hash' => $hash,
+                    'updated_at' => $updatedAt,
+                ]);
+        };
 
-            if ($existing !== null) {
-                $this->connection->query()
-                    ->table($this->tableName)
-                    ->where('name', '=', $name)
-                    ->update([
-                        'data' => $json,
-                        'hash' => $hash,
-                        'updated_at' => $updatedAt,
-                    ]);
+        $insert = function () use ($name, $json, $hash, $updatedAt): void {
+            $this->connection->query()
+                ->table($this->tableName)
+                ->insert([
+                    'name' => $name,
+                    'data' => $json,
+                    'hash' => $hash,
+                    'updated_at' => $updatedAt,
+                ]);
+        };
+
+        $hasExisting = fn(): bool => $this->connection->query()
+            ->table($this->tableName)
+            ->select('name')
+            ->where('name', '=', $name)
+            ->first() !== null;
+
+        if ($this->connection->inTransaction()) {
+            if ($hasExisting()) {
+                $update();
 
                 return;
             }
 
-            $this->connection->query()
-                ->table($this->tableName)
-                    ->insert([
-                        'name' => $name,
-                        'data' => $json,
-                        'hash' => $hash,
-                        'updated_at' => $updatedAt,
-                    ]);
-        };
+            try {
+                $this->connection->transactional($insert);
+            } catch (UniqueConstraintViolationException) {
+                $update();
+            }
 
-        if ($this->connection->inTransaction()) {
-            $persist();
-        } else {
-            $this->connection->transactional($persist);
+            return;
+        }
+
+        try {
+            $this->connection->transactional(static function () use ($hasExisting, $update, $insert): void {
+                if ($hasExisting()) {
+                    $update();
+
+                    return;
+                }
+
+                $insert();
+            });
+        } catch (UniqueConstraintViolationException) {
+            $this->connection->transactional($update);
         }
     }
 

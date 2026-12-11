@@ -12,14 +12,18 @@ use PhrameCms\Config\ConfigDiffer;
 use PhrameCms\Config\ConfigManager;
 use PhrameCms\Config\Contract\ConfigSchemaProviderInterface;
 use PhrameCms\Config\Contract\ConfigStorageInterface;
+use PhrameCms\Config\Contract\SnapshotStoreInterface;
 use PhrameCms\Config\Event\ConfigChangedEvent;
 use PhrameCms\Config\Exception\ConfigException;
 use PhrameCms\Config\Exception\ConfigValidationException;
 use PhrameCms\Config\Exception\InvalidConfigNameException;
 use PhrameCms\Config\Exception\SnapshotNotFoundException;
+use PhrameCms\Config\Storage\DatabaseConfigStorage;
+use PhrameCms\Config\Storage\DatabaseSnapshotStore;
 use PhrameCms\Config\Storage\FileConfigStorage;
 use PhrameCms\Config\Storage\InMemoryConfigStorage;
 use PhrameCms\Config\Storage\InMemorySnapshotStore;
+use PhrameCms\Config\Tests\Storage\SpyDatabaseConnection;
 use PhrameCms\Core\Event\EventDispatcher;
 use PhrameCms\Core\Event\ListenerProvider;
 use PhrameCms\Core\Schema\JsonSchemaValidator;
@@ -757,6 +761,142 @@ final class ConfigManagerTest extends TestCase
         self::assertSame(hash_file('sha256', $exportedFile), $setResult->afterHash);
     }
 
+    public function testDatabaseImportCommitsOrRollsBackAllWritesAndDeletesInSingleTransaction(): void
+    {
+        $connection = new SpyDatabaseConnection();
+        $storage = new DatabaseConfigStorage($connection);
+        $snapshots = new DatabaseSnapshotStore($connection);
+        $storage->ensureSchema();
+        $snapshots->ensureSchema();
+
+        $storage->write('system.site', ['name' => 'Original']);
+        $storage->write('legacy.one', ['order' => 1]);
+        $storage->write('legacy.two', ['order' => 2]);
+
+        $events = [];
+        $manager = $this->createManager($storage, $snapshots, [], $events);
+
+        // 1. Mid-batch failure on second delete rolls back prior create, update, and first delete in a single transaction
+        $connection->resetCounters();
+        $deletes = 0;
+        $connection->beforeMutation = static function (string $operation, string $table) use (&$deletes): void {
+            if ($table === DatabaseConfigStorage::DEFAULT_TABLE && $operation === 'delete') {
+                ++$deletes;
+                if ($deletes === 2) {
+                    throw new RuntimeException('Simulated mid-batch DB failure.');
+                }
+            }
+        };
+
+        try {
+            $manager->import([
+                'a.created' => ['new' => true],
+                'system.site' => ['name' => 'Updated'],
+            ], 'agent:1', deleteMissing: true);
+            self::fail('Expected RuntimeException.');
+        } catch (RuntimeException $e) {
+            self::assertSame('Simulated mid-batch DB failure.', $e->getMessage());
+        }
+
+        $connection->beforeMutation = null;
+
+        self::assertSame(1, $connection->outerTransactionsStarted);
+        self::assertSame(0, $connection->outerTransactionsCommitted);
+        self::assertSame(1, $connection->outerTransactionsRolledBack);
+        self::assertSame(0, $connection->configMutationsOutsideTransaction);
+        self::assertSame([
+            'legacy.one' => ['order' => 1],
+            'legacy.two' => ['order' => 2],
+            'system.site' => ['name' => 'Original'],
+        ], $storage->readAll());
+        self::assertSame([], $events);
+
+        // 2. Successful multi-config import commits all creates, updates, and deletes in one outer transaction
+        $connection->resetCounters();
+        $result = $manager->import([
+            'a.created' => ['new' => true],
+            'system.site' => ['name' => 'Updated'],
+        ], 'agent:1', deleteMissing: true);
+
+        self::assertFalse($result->dryRun);
+        self::assertSame(1, $connection->outerTransactionsStarted);
+        self::assertSame(1, $connection->outerTransactionsCommitted);
+        self::assertSame(0, $connection->outerTransactionsRolledBack);
+        self::assertSame(0, $connection->configMutationsOutsideTransaction);
+        self::assertSame([
+            'a.created' => ['new' => true],
+            'system.site' => ['name' => 'Updated'],
+        ], $storage->readAll());
+        self::assertCount(1, $events);
+    }
+
+    public function testDatabaseRollbackRollsBackAllPriorWritesAndDeletesInSingleTransactionOnMidBatchFailure(): void
+    {
+        $connection = new SpyDatabaseConnection();
+        $storage = new DatabaseConfigStorage($connection);
+        $snapshots = new DatabaseSnapshotStore($connection);
+        $storage->ensureSchema();
+        $snapshots->ensureSchema();
+
+        $events = [];
+        $manager = $this->createManager($storage, $snapshots, [], $events);
+
+        // Build target state to snapshot: a.restored + system.site (v1)
+        $storage->write('a.restored', ['v' => 1]);
+        $storage->write('system.site', ['name' => 'V1']);
+
+        // Capture snapshot of V1 state via import changing to V2 (deletes a.restored, updates system.site, creates extra.temp)
+        $importResult = $manager->import([
+            'extra.temp' => ['temp' => true],
+            'system.site' => ['name' => 'V2'],
+        ], 'agent:1', deleteMissing: true);
+        self::assertIsString($importResult->snapshotId);
+        $targetSnapshotId = $importResult->snapshotId;
+
+        $eventsCountBefore = count($events);
+        $connection->resetCounters();
+
+        // Inject failure on the delete step during rollback (after a.restored insert and system.site update ran)
+        $connection->beforeMutation = static function (string $operation, string $table): void {
+            if ($table === DatabaseConfigStorage::DEFAULT_TABLE && $operation === 'delete') {
+                throw new RuntimeException('Simulated rollback delete failure.');
+            }
+        };
+
+        try {
+            $manager->rollback($targetSnapshotId, 'agent:1');
+            self::fail('Expected RuntimeException.');
+        } catch (RuntimeException $e) {
+            self::assertSame('Simulated rollback delete failure.', $e->getMessage());
+        }
+
+        $connection->beforeMutation = null;
+
+        self::assertSame(1, $connection->outerTransactionsStarted);
+        self::assertSame(0, $connection->outerTransactionsCommitted);
+        self::assertSame(1, $connection->outerTransactionsRolledBack);
+        self::assertSame(0, $connection->configMutationsOutsideTransaction);
+        self::assertSame([
+            'extra.temp' => ['temp' => true],
+            'system.site' => ['name' => 'V2'],
+        ], $storage->readAll());
+        self::assertCount($eventsCountBefore, $events);
+
+        // Subsequent rollback without failure restores V1 cleanly in a single outer transaction
+        $connection->resetCounters();
+        $rollbackResult = $manager->rollback($targetSnapshotId, 'agent:1');
+        self::assertFalse($rollbackResult->dryRun);
+        self::assertSame(1, $connection->outerTransactionsStarted);
+        self::assertSame(1, $connection->outerTransactionsCommitted);
+        self::assertSame(0, $connection->outerTransactionsRolledBack);
+        self::assertSame(0, $connection->configMutationsOutsideTransaction);
+        self::assertSame([
+            'a.restored' => ['v' => 1],
+            'system.site' => ['name' => 'V1'],
+        ], $storage->readAll());
+        self::assertCount($eventsCountBefore + 1, $events);
+    }
+
     /**
      * @param list<ConfigSchemaProviderInterface> $providers
      * @param list<ConfigChangedEvent> $events
@@ -764,7 +904,7 @@ final class ConfigManagerTest extends TestCase
      */
     private function createManager(
         ConfigStorageInterface $storage,
-        InMemorySnapshotStore $snapshots,
+        SnapshotStoreInterface $snapshots,
         array $providers,
         array &$events,
         ?ClockInterface $clock = null,
