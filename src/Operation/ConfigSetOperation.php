@@ -16,7 +16,7 @@ final readonly class ConfigSetOperation implements OperationInterface
 {
     public function __construct(
         private ConfigManager $manager,
-        private ?PolicyEnforcerInterface $policyEnforcer = null,
+        private PolicyEnforcerInterface $policyEnforcer,
     ) {}
 
     public function metadata(): OperationMetadata

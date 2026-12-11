@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace PhrameCms\Config\Tests\Operation;
 
+use ArgumentCountError;
 use ArrayObject;
 use PHPUnit\Framework\TestCase;
 use PhrameCms\Config\ConfigDiffer;
 use PhrameCms\Config\ConfigManager;
 use PhrameCms\Config\ConfigModule;
 use PhrameCms\Config\Contract\ConfigStorageInterface;
+use PhrameCms\Config\Exception\ConfigException;
 use PhrameCms\Config\Exception\InvalidConfigNameException;
 use PhrameCms\Config\Operation\ConfigDeleteOperation;
 use PhrameCms\Config\Operation\ConfigGetOperation;
@@ -21,25 +23,32 @@ use PhrameCms\Core\Contract\ActorInterface;
 use PhrameCms\Core\Contract\PolicyEnforcerInterface;
 use PhrameCms\Core\Contract\SchemaValidatorInterface;
 use PhrameCms\Core\Exception\AuthorizationException;
+use PhrameCms\Core\Exception\ContainerException;
 use PhrameCms\Core\Operation\ExecutionContext;
 use PhrameCms\Core\Schema\JsonSchemaValidator;
 use PhrameCms\Core\Security\ActorType;
+use Psr\Container\NotFoundExceptionInterface;
+use ReflectionClass;
+use ReflectionNamedType;
+use stdClass;
+use TypeError;
 
 final class ScopedConfigPermissionsTest extends TestCase
 {
     public function testScopedOperationsDeclareDiscoveryPermissionPatterns(): void
     {
         $manager = $this->createManager(new InMemoryConfigStorage());
+        $enforcer = $this->wildcardPolicyEnforcer();
 
-        $getMetadata = (new ConfigGetOperation($manager))->metadata();
+        $getMetadata = (new ConfigGetOperation($manager, $enforcer))->metadata();
         self::assertSame([], $getMetadata->requiredPermissions);
         self::assertSame(['config.read', 'config.*.read'], $getMetadata->discoveryPermissionPatterns);
 
-        $setMetadata = (new ConfigSetOperation($manager))->metadata();
+        $setMetadata = (new ConfigSetOperation($manager, $enforcer))->metadata();
         self::assertSame([], $setMetadata->requiredPermissions);
         self::assertSame(['config.write', 'config.*.write'], $setMetadata->discoveryPermissionPatterns);
 
-        $deleteMetadata = (new ConfigDeleteOperation($manager))->metadata();
+        $deleteMetadata = (new ConfigDeleteOperation($manager, $enforcer))->metadata();
         self::assertSame([], $deleteMetadata->requiredPermissions);
         self::assertSame(['config.write', 'config.*.write'], $deleteMetadata->discoveryPermissionPatterns);
     }
@@ -143,13 +152,16 @@ final class ScopedConfigPermissionsTest extends TestCase
             $operation->execute(['name' => 'system.site'], new ExecutionContext($superActor, 'corr-s1'))->data['data'],
         );
 
-        // Null policy enforcer preserves backwards compatibility
-        $unprotected = new ConfigGetOperation($manager);
+        // Actor with no scopes is denied without touching storage
+        $readCallsBeforeNoScopes = $readCalls->count();
         $noScopesActor = $this->actor('agent:none', []);
-        self::assertSame(
-            ['name' => 'PhrameCMS'],
-            $unprotected->execute(['name' => 'system.site'], new ExecutionContext($noScopesActor, 'corr-null'))->data['data'],
-        );
+        try {
+            $operation->execute(['name' => 'system.site'], new ExecutionContext($noScopesActor, 'corr-none'));
+            self::fail('Expected AuthorizationException.');
+        } catch (AuthorizationException $e) {
+            self::assertSame(['config.read', 'config.system.site.read'], $e->requiredPermissions());
+        }
+        self::assertSame($readCallsBeforeNoScopes, $readCalls->count());
     }
 
     public function testConfigSetOperationEnforcesCoarseExactAndWildcardPermissions(): void
@@ -229,13 +241,17 @@ final class ScopedConfigPermissionsTest extends TestCase
         );
         self::assertSame(['name' => 'PhrameCMS'], $storage->read('system.site'));
 
-        // Null policy enforcer preserves backwards compatibility
-        $unprotected = new ConfigSetOperation($manager);
-        $unprotected->execute(
-            ['name' => 'system.site', 'data' => ['name' => 'Unprotected']],
-            new ExecutionContext($this->actor('agent:none', []), 'corr-set-null'),
-        );
-        self::assertSame(['name' => 'Unprotected'], $storage->read('system.site'));
+        // Actor with no scopes is denied without touching storage
+        try {
+            $operation->execute(
+                ['name' => 'system.site', 'data' => ['name' => 'Denied']],
+                new ExecutionContext($this->actor('agent:none', []), 'corr-set-none'),
+            );
+            self::fail('Expected AuthorizationException.');
+        } catch (AuthorizationException $e) {
+            self::assertSame(['config.write', 'config.system.site.write'], $e->requiredPermissions());
+        }
+        self::assertSame(['name' => 'PhrameCMS'], $storage->read('system.site'));
     }
 
     public function testConfigDeleteOperationEnforcesCoarseExactAndWildcardPermissions(): void
@@ -311,10 +327,14 @@ final class ScopedConfigPermissionsTest extends TestCase
         $operation->execute(['name' => 'entity.bundle.content.article'], new ExecutionContext($legacyActor, 'corr-del-legacy'));
         self::assertNull($storage->read('entity.bundle.content.article'));
 
-        // Null policy enforcer preserves backwards compatibility
-        $unprotected = new ConfigDeleteOperation($manager);
-        $unprotected->execute(['name' => 'system.site'], new ExecutionContext($this->actor('agent:none', []), 'corr-del-null'));
-        self::assertNull($storage->read('system.site'));
+        // Actor with no scopes is denied without deleting from storage
+        try {
+            $operation->execute(['name' => 'system.site'], new ExecutionContext($this->actor('agent:none', []), 'corr-del-none'));
+            self::fail('Expected AuthorizationException.');
+        } catch (AuthorizationException $e) {
+            self::assertSame(['config.write', 'config.system.site.write'], $e->requiredPermissions());
+        }
+        self::assertNotNull($storage->read('system.site'));
     }
 
     public function testPolicyEnforcerReceivesExactContextAndInvalidConfigNameFailsBeforeEnforcer(): void
@@ -384,7 +404,51 @@ final class ScopedConfigPermissionsTest extends TestCase
         self::assertSame($callsBeforeInvalid, $calls->count());
     }
 
-    public function testConfigModuleResolvesOperationsWhenPolicyEnforcerIsNotRegistered(): void
+    public function testScopedOperationsRequireNonNullPolicyEnforcerAtConstructionTime(): void
+    {
+        $inner = new InMemoryConfigStorage();
+        $inner->write('system.site', ['name' => 'PhrameCMS']);
+
+        /** @var ArrayObject<int, string> $readCalls */
+        $readCalls = new ArrayObject();
+        $manager = $this->createManager($this->spyStorage($inner, $readCalls));
+
+        foreach ([ConfigGetOperation::class, ConfigSetOperation::class, ConfigDeleteOperation::class] as $operationClass) {
+            $reflection = new ReflectionClass($operationClass);
+            $constructor = $reflection->getConstructor();
+            self::assertNotNull($constructor);
+            self::assertSame(2, $constructor->getNumberOfRequiredParameters());
+
+            $params = $constructor->getParameters();
+            self::assertCount(2, $params);
+            self::assertSame('policyEnforcer', $params[1]->getName());
+            self::assertFalse($params[1]->isOptional());
+            self::assertFalse($params[1]->allowsNull());
+
+            $type = $params[1]->getType();
+            self::assertInstanceOf(ReflectionNamedType::class, $type);
+            self::assertSame(PolicyEnforcerInterface::class, $type->getName());
+
+            try {
+                $reflection->newInstanceArgs([$manager]);
+                self::fail(sprintf('Expected ArgumentCountError for %s without PolicyEnforcerInterface.', $operationClass));
+            } catch (ArgumentCountError) {
+                // Expected fail-closed behavior.
+            }
+
+            try {
+                $reflection->newInstanceArgs([$manager, null]);
+                self::fail(sprintf('Expected TypeError for %s with null PolicyEnforcerInterface.', $operationClass));
+            } catch (TypeError) {
+                // Expected fail-closed behavior.
+            }
+        }
+
+        self::assertSame(0, $readCalls->count());
+        self::assertSame(['name' => 'PhrameCMS'], $inner->read('system.site'));
+    }
+
+    public function testConfigModuleFailsClosedWhenPolicyEnforcerIsNotRegistered(): void
     {
         $builder = new ContainerBuilder();
         $builder->singleton(SchemaValidatorInterface::class, static fn(): SchemaValidatorInterface => new JsonSchemaValidator());
@@ -395,18 +459,32 @@ final class ScopedConfigPermissionsTest extends TestCase
 
         self::assertFalse($container->has(PolicyEnforcerInterface::class));
 
-        $getOp = $container->get(ConfigGetOperation::class);
-        $setOp = $container->get(ConfigSetOperation::class);
-        $deleteOp = $container->get(ConfigDeleteOperation::class);
+        foreach ([ConfigGetOperation::class, ConfigSetOperation::class, ConfigDeleteOperation::class] as $operationClass) {
+            try {
+                $container->get($operationClass);
+                self::fail(sprintf('Expected NotFoundExceptionInterface when resolving %s without PolicyEnforcerInterface.', $operationClass));
+            } catch (NotFoundExceptionInterface $e) {
+                self::assertStringContainsString(PolicyEnforcerInterface::class, $e->getMessage());
+            }
+        }
 
-        self::assertInstanceOf(ConfigGetOperation::class, $getOp);
-        self::assertInstanceOf(ConfigSetOperation::class, $setOp);
-        self::assertInstanceOf(ConfigDeleteOperation::class, $deleteOp);
+        // Misconfigured non-PolicyEnforcerInterface service also fails closed
+        $badBuilder = new ContainerBuilder();
+        $badBuilder->singleton(SchemaValidatorInterface::class, static fn(): SchemaValidatorInterface => new JsonSchemaValidator());
+        $badBuilder->singleton(PolicyEnforcerInterface::class, static fn(): stdClass => new stdClass());
 
-        $actor = $this->actor('agent:none', []);
-        $setOp->execute(['name' => 'admin.settings', 'data' => ['ok' => true]], new ExecutionContext($actor, 'c1'));
-        self::assertSame(['ok' => true], $getOp->execute(['name' => 'admin.settings'], new ExecutionContext($actor, 'c2'))->data['data']);
-        self::assertTrue($deleteOp->execute(['name' => 'admin.settings'], new ExecutionContext($actor, 'c3'))->data['deleted']);
+        $badModule = new ConfigModule();
+        $badModule->register($badBuilder);
+        $badContainer = $badBuilder->build();
+
+        foreach ([ConfigGetOperation::class, ConfigSetOperation::class, ConfigDeleteOperation::class] as $operationClass) {
+            try {
+                $badContainer->get($operationClass);
+                self::fail(sprintf('Expected ContainerException when resolving %s with invalid PolicyEnforcerInterface.', $operationClass));
+            } catch (ContainerException $e) {
+                self::assertInstanceOf(ConfigException::class, $e->getPrevious());
+            }
+        }
     }
 
     private function createManager(
