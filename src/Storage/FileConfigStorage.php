@@ -12,6 +12,7 @@ use PhrameCms\Config\Contract\SchemaAwareConfigStorageInterface;
 use PhrameCms\Config\Exception\ConfigException;
 use PhrameCms\Config\Exception\InvalidConfigNameException;
 use PhrameCms\Config\SchemaRegistry;
+use Throwable;
 
 final class FileConfigStorage implements SchemaAwareConfigStorageInterface
 {
@@ -69,10 +70,29 @@ final class FileConfigStorage implements SchemaAwareConfigStorageInterface
         $json = Canonicalizer::encodeWithSchemas($data, $schemas);
         $this->ensureDirectoryExists();
 
-        $written = file_put_contents($path, $json, LOCK_EX);
+        $tempPath = sprintf(
+            '%s%s.%s.%s.tmp',
+            $this->directory,
+            DIRECTORY_SEPARATOR,
+            $name,
+            bin2hex(random_bytes(8)),
+        );
 
-        if ($written === false) {
-            throw new ConfigException(sprintf('Failed to write configuration file "%s".', $path));
+        try {
+            $written = @file_put_contents($tempPath, $json);
+            if ($written !== strlen($json)) {
+                throw new ConfigException(sprintf('Failed to write configuration file "%s".', $path));
+            }
+
+            if (!@rename($tempPath, $path)) {
+                throw new ConfigException(sprintf('Failed to atomically replace configuration file "%s".', $path));
+            }
+        } catch (Throwable $e) {
+            if (is_file($tempPath)) {
+                @unlink($tempPath);
+            }
+
+            throw $e;
         }
     }
 
