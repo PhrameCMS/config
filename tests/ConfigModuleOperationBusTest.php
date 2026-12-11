@@ -251,6 +251,7 @@ final class ConfigModuleOperationBusTest extends TestCase
             context: new ExecutionContext($actor, 'corr-9'),
         ));
         self::assertFalse($liveExport->dryRun);
+        self::assertSame('sync', $liveExport->target);
         self::assertSame(2, $liveExport->data['count']);
         self::assertFileExists($this->syncDir . '/system.site.json');
         self::assertFileExists($this->syncDir . '/entity.bundle.article.json');
@@ -275,6 +276,7 @@ final class ConfigModuleOperationBusTest extends TestCase
             input: [],
             context: new ExecutionContext($actor, 'corr-11'),
         ));
+        self::assertSame('sync', $diffSync->target);
         self::assertTrue($diffSync->data['empty']);
 
         // 7. config.import (dry-run, atomic failure, and live import)
@@ -482,9 +484,9 @@ final class ConfigModuleOperationBusTest extends TestCase
             'config.get' => [[1], [], ['name' => 'a'], ['name' => 123], ['name' => 'a.b', 'extra' => 1]],
             'config.set' => [[1], [], ['name' => 'a.b'], ['name' => 'a', 'data' => []], ['name' => 123, 'data' => []], ['name' => 'a.b', 'data' => 'bad'], ['name' => 'a.b', 'data' => [], 'reason' => 123], ['name' => 'a.b', 'data' => [], 'extra' => 1]],
             'config.delete' => [[1], [], ['name' => 'a'], ['name' => 123], ['name' => 'a.b', 'reason' => 123], ['name' => 'a.b', 'extra' => 1]],
-            'config.diff' => [[1], ['unknown' => 1], ['prefix' => 123], ['directory' => ''], ['directory' => 123], ['snapshot_id' => ''], ['snapshot_id' => 123], ['configs' => 'bad'], ['configs' => ['a.b' => 'bad']]],
-            'config.export' => [[1], ['unknown' => 1], ['prefix' => 123], ['directory' => ''], ['directory' => 123], ['delete_extra' => 'yes']],
-            'config.import' => [[1], ['unknown' => 1], ['prefix' => 123], ['directory' => ''], ['directory' => 123], ['delete_missing' => 'no'], ['reason' => 123], ['configs' => 'bad'], ['configs' => ['a.b' => 'bad']]],
+            'config.diff' => [[1], ['unknown' => 1], ['prefix' => 123], ['directory' => ''], ['directory' => 123], ['directory' => '/tmp/evil'], ['snapshot_id' => ''], ['snapshot_id' => 123], ['configs' => 'bad'], ['configs' => ['a.b' => 'bad']]],
+            'config.export' => [[1], ['unknown' => 1], ['prefix' => 123], ['directory' => ''], ['directory' => 123], ['directory' => '/tmp/evil'], ['delete_extra' => 'yes']],
+            'config.import' => [[1], ['unknown' => 1], ['prefix' => 123], ['directory' => ''], ['directory' => 123], ['directory' => '/tmp/evil'], ['delete_missing' => 'no'], ['reason' => 123], ['configs' => 'bad'], ['configs' => ['a.b' => 'bad']]],
             'config.snapshots' => [[1], ['limit' => 0], ['limit' => 501], ['limit' => '10'], ['extra' => 1]],
             'config.rollback' => [[1], [], ['snapshot_id' => ''], ['snapshot_id' => 123], ['snapshot_id' => 's1', 'reason' => 123], ['snapshot_id' => 's1', 'extra' => 1]],
         ];
@@ -665,7 +667,7 @@ final class ConfigModuleOperationBusTest extends TestCase
         }
     }
 
-    public function testConfigModuleSupportsDirectoryImportExportAndValidatesFactoryTypes(): void
+    public function testConfigModuleSupportsSyncStorageImportExportAndValidatesFactoryTypes(): void
     {
         /** @var ArrayObject<int, ConfigChangedEvent> $events */
         $events = new ArrayObject();
@@ -694,36 +696,59 @@ final class ConfigModuleOperationBusTest extends TestCase
             input: [],
             context: new ExecutionContext($actor, 'c2'),
         ));
+        self::assertNull($exportNoSync->target);
         self::assertSame(['system.site' => ['name' => 'Local']], $exportNoSync->data['configs']);
 
-        // Export to explicit directory and import back after deleting active config
-        $bus->execute(new OperationRequest(
+        // Export to configured syncStorage and import back after deleting active config
+        /** @var ArrayObject<int, ConfigChangedEvent> $syncEvents */
+        $syncEvents = new ArrayObject();
+        $syncKernel = new Kernel([
+            new ConfigModule(syncStorage: new FileConfigStorage($this->syncDir)),
+            $this->appModule(new InMemoryAuditLogger(), $syncEvents, []),
+        ]);
+        $syncKernel->boot();
+
+        $syncBus = $syncKernel->container()->get(OperationBus::class);
+        $syncManager = $syncKernel->container()->get(ConfigManager::class);
+        self::assertInstanceOf(OperationBus::class, $syncBus);
+        self::assertInstanceOf(ConfigManager::class, $syncManager);
+
+        $syncBus->execute(new OperationRequest(
+            operation: 'config.set',
+            input: ['name' => 'system.site', 'data' => ['name' => 'Local']],
+            context: new ExecutionContext($actor, 'c3a'),
+        ));
+
+        $exportSync = $syncBus->execute(new OperationRequest(
             operation: 'config.export',
-            input: ['directory' => $this->syncDir],
+            input: [],
             context: new ExecutionContext($actor, 'c3'),
         ));
+        self::assertSame('sync', $exportSync->target);
         self::assertFileExists($this->syncDir . '/system.site.json');
 
-        $bus->execute(new OperationRequest(
+        $syncBus->execute(new OperationRequest(
             operation: 'config.delete',
             input: ['name' => 'system.site'],
             context: new ExecutionContext($actor, 'c4'),
         ));
-        self::assertNull($manager->get('system.site'));
+        self::assertNull($syncManager->get('system.site'));
 
-        $diffDir = $bus->execute(new OperationRequest(
+        $diffSync = $syncBus->execute(new OperationRequest(
             operation: 'config.diff',
-            input: ['directory' => $this->syncDir],
+            input: [],
             context: new ExecutionContext($actor, 'c5'),
         ));
-        self::assertSame(1, $this->diffBucketCount($diffDir->diff, 'created'));
+        self::assertSame('sync', $diffSync->target);
+        self::assertSame(1, $this->diffBucketCount($diffSync->diff, 'created'));
 
-        $bus->execute(new OperationRequest(
+        $importSync = $syncBus->execute(new OperationRequest(
             operation: 'config.import',
-            input: ['directory' => $this->syncDir],
+            input: [],
             context: new ExecutionContext($actor, 'c6'),
         ));
-        self::assertSame(['name' => 'Local'], $manager->get('system.site'));
+        self::assertSame('sync', $importSync->target);
+        self::assertSame(['name' => 'Local'], $syncManager->get('system.site'));
 
         // Invalid tagged schema provider service throws ConfigException when ConfigManager resolves
         $badSchemaKernel = new Kernel([
@@ -1044,7 +1069,9 @@ final class ConfigModuleOperationBusTest extends TestCase
         $kernel->boot();
 
         $bus = $kernel->container()->get(OperationBus::class);
+        $manager = $kernel->container()->get(ConfigManager::class);
         self::assertInstanceOf(OperationBus::class, $bus);
+        self::assertInstanceOf(ConfigManager::class, $manager);
 
         $actor = $this->actor('agent:schema-tester', [
             'config.read',
@@ -1111,56 +1138,132 @@ final class ConfigModuleOperationBusTest extends TestCase
         self::assertInstanceOf(stdClass::class, $decodedSync->meta->a_prop);
         self::assertSame(['nested_a', 'nested_z'], array_keys(get_object_vars($decodedSync->meta->a_prop)));
 
-        // 2. Export to explicit directory (ephemeral FileConfigStorage inside ConfigExportOperation)
+        // 2. Immediate config.diff (configured sync storage) reports zero changes
+        $diffSync = $bus->execute(new OperationRequest(
+            operation: 'config.diff',
+            input: [],
+            context: new ExecutionContext($actor, 'corr-rt-diff-sync'),
+        ));
+        self::assertTrue($diffSync->data['empty']);
+        self::assertSame(['created' => [], 'updated' => [], 'deleted' => []], $diffSync->diff);
+
+        // 3. Immediate config.import --dry-run (configured sync storage) reports zero changes and identical hashes
+        $importDrySync = $bus->execute(new OperationRequest(
+            operation: 'config.import',
+            input: [],
+            context: new ExecutionContext($actor, 'corr-rt-import-dry-sync', dryRun: true),
+        ));
+        self::assertFalse($importDrySync->data['changed']);
+        self::assertSame(['created' => [], 'updated' => [], 'deleted' => []], $importDrySync->diff);
+        self::assertSame($exportSync->afterHash, $importDrySync->beforeHash);
+        self::assertSame($exportSync->afterHash, $importDrySync->afterHash);
+
+        // 4. Trusted direct PHP/CLI invocation via ConfigManager + explicit FileConfigStorage preserves identical round-trip
         $explicitDir = $this->syncDir . '-explicit';
         try {
-            $exportDir = $bus->execute(new OperationRequest(
-                operation: 'config.export',
-                input: ['directory' => $explicitDir],
-                context: new ExecutionContext($actor, 'corr-rt-export-dir'),
-            ));
+            $explicitStorage = new FileConfigStorage($explicitDir);
+            $exportDir = $manager->export(target: $explicitStorage);
             $explicitFile = $explicitDir . '/field.instance.node.article.body.json';
             self::assertFileExists($explicitFile);
             self::assertSame($syncRaw, file_get_contents($explicitFile));
             self::assertSame($exportSync->afterHash, $exportDir->afterHash);
 
-            // 3. Immediate config.diff (sync & explicit directory) reports zero changes
-            $diffSync = $bus->execute(new OperationRequest(
-                operation: 'config.diff',
-                input: [],
-                context: new ExecutionContext($actor, 'corr-rt-diff-sync'),
-            ));
-            self::assertTrue($diffSync->data['empty']);
-            self::assertSame(['created' => [], 'updated' => [], 'deleted' => []], $diffSync->diff);
+            $diffDir = $manager->diffWithSync($explicitStorage);
+            self::assertTrue($diffDir->isEmpty());
 
-            $diffDir = $bus->execute(new OperationRequest(
-                operation: 'config.diff',
-                input: ['directory' => $explicitDir],
-                context: new ExecutionContext($actor, 'corr-rt-diff-dir'),
-            ));
-            self::assertTrue($diffDir->data['empty']);
-
-            // 4. Immediate config.import --dry-run (sync & explicit directory) reports zero changes and identical hashes
-            $importDrySync = $bus->execute(new OperationRequest(
-                operation: 'config.import',
-                input: [],
-                context: new ExecutionContext($actor, 'corr-rt-import-dry-sync', dryRun: true),
-            ));
-            self::assertFalse($importDrySync->data['changed']);
-            self::assertSame(['created' => [], 'updated' => [], 'deleted' => []], $importDrySync->diff);
-            self::assertSame($exportSync->afterHash, $importDrySync->beforeHash);
-            self::assertSame($exportSync->afterHash, $importDrySync->afterHash);
-
-            $importDryDir = $bus->execute(new OperationRequest(
-                operation: 'config.import',
-                input: ['directory' => $explicitDir],
-                context: new ExecutionContext($actor, 'corr-rt-import-dry-dir', dryRun: true),
-            ));
-            self::assertFalse($importDryDir->data['changed']);
+            $importDryDir = $manager->importFromStorage(
+                source: $explicitStorage,
+                actorId: $actor->id(),
+                dryRun: true,
+            );
+            self::assertTrue($importDryDir->diff->isEmpty());
             self::assertSame($exportDir->afterHash, $importDryDir->beforeHash);
             self::assertSame($exportDir->afterHash, $importDryDir->afterHash);
         } finally {
             $this->removeDirectory($explicitDir);
+        }
+    }
+
+    public function testOperationBusRejectsArbitraryDirectoryInputsWithoutFilesystemSideEffects(): void
+    {
+        /** @var ArrayObject<int, ConfigChangedEvent> $events */
+        $events = new ArrayObject();
+        $kernel = new Kernel([
+            new ConfigModule(syncStorage: new FileConfigStorage($this->syncDir)),
+            $this->appModule(new InMemoryAuditLogger(), $events, []),
+        ]);
+        $kernel->boot();
+
+        $bus = $kernel->container()->get(OperationBus::class);
+        $manager = $kernel->container()->get(ConfigManager::class);
+        self::assertInstanceOf(OperationBus::class, $bus);
+        self::assertInstanceOf(ConfigManager::class, $manager);
+
+        $actor = $this->actor('agent:untrusted', [
+            'config.read',
+            'config.write',
+            'config.export',
+            'config.import',
+        ]);
+
+        $manager->set('system.site', ['name' => 'Active']);
+
+        $nonExistentRoot = sys_get_temp_dir() . '/phrame-config-blocked-new-' . bin2hex(random_bytes(8));
+        $nonExistentDir = $nonExistentRoot . '/nested';
+        $outsideDir = sys_get_temp_dir() . '/phrame-config-blocked-outside-' . bin2hex(random_bytes(8));
+        $symlinkPath = $this->syncDir . '/escape-link';
+        $sentinelFile = $outsideDir . '/external.secret.json';
+        $sentinelContent = "{\"secret\":\"untouched\"}\n";
+
+        self::assertTrue(mkdir($this->syncDir, 0o775, true));
+        self::assertTrue(mkdir($outsideDir, 0o775, true));
+        self::assertNotFalse(file_put_contents($sentinelFile, $sentinelContent));
+        self::assertTrue(symlink($outsideDir, $symlinkPath));
+
+        try {
+            $blockedPaths = [
+                '/etc',
+                $nonExistentDir,
+                $outsideDir,
+                '../escape',
+                $symlinkPath,
+            ];
+
+            $operations = [
+                'config.diff' => static fn(string $dir): array => ['directory' => $dir],
+                'config.export' => static fn(string $dir): array => ['directory' => $dir, 'delete_extra' => true],
+                'config.import' => static fn(string $dir): array => ['directory' => $dir, 'delete_missing' => true],
+            ];
+
+            foreach ($blockedPaths as $index => $blockedPath) {
+                foreach ($operations as $operation => $buildInput) {
+                    try {
+                        $bus->execute(new OperationRequest(
+                            operation: $operation,
+                            input: $buildInput($blockedPath),
+                            context: new ExecutionContext($actor, sprintf('corr-dir-block-%s-%d', $operation, $index)),
+                        ));
+                        self::fail(sprintf('Expected ValidationException for %s with directory "%s".', $operation, $blockedPath));
+                    } catch (ValidationException $e) {
+                        $errors = $e->validationResult()->errors;
+                        self::assertNotEmpty($errors);
+                        $keywords = array_map(static fn($error): ?string => $error->keyword, $errors);
+                        self::assertContains('additionalProperties', $keywords);
+                    }
+                }
+            }
+
+            // Verify zero filesystem side effects (no dirs created, no files read/written/deleted)
+            self::assertDirectoryDoesNotExist($nonExistentRoot);
+            self::assertDirectoryDoesNotExist($nonExistentDir);
+            self::assertFileExists($sentinelFile);
+            self::assertSame($sentinelContent, file_get_contents($sentinelFile));
+            self::assertFileDoesNotExist($outsideDir . '/system.site.json');
+            self::assertNull($manager->get('external.secret'));
+            self::assertSame(['name' => 'Active'], $manager->get('system.site'));
+        } finally {
+            $this->removeDirectory($outsideDir);
+            $this->removeDirectory($nonExistentRoot);
         }
     }
 
@@ -1351,7 +1454,7 @@ final class ConfigModuleOperationBusTest extends TestCase
             }
 
             $path = $directory . DIRECTORY_SEPARATOR . $item;
-            if (is_dir($path)) {
+            if (!is_link($path) && is_dir($path)) {
                 $this->removeDirectory($path);
             } else {
                 unlink($path);
