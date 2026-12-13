@@ -23,6 +23,7 @@ use PhrameCms\Config\Storage\InMemoryConfigStorage;
 use PhrameCms\Config\Storage\InMemorySnapshotStore;
 use PhrameCms\Core\Clock\SystemClock;
 use PhrameCms\Core\Contract\ContainerBuilderInterface;
+use PhrameCms\Core\Contract\LoggerChannelFactoryInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Core\Contract\PolicyEnforcerInterface;
 use PhrameCms\Core\Contract\SchemaValidatorInterface;
@@ -183,6 +184,11 @@ final class ConfigModule implements ModuleInterface
                     $eventDispatcher = self::resolveTyped($container, EventDispatcherInterface::class);
                 }
 
+                $loggerFactory = null;
+                if ($container->has(LoggerChannelFactoryInterface::class)) {
+                    $loggerFactory = self::resolveTyped($container, LoggerChannelFactoryInterface::class);
+                }
+
                 $syncStorage = null;
                 if ($container->has(self::SYNC_STORAGE_SERVICE)) {
                     $resolvedSync = $container->get(self::SYNC_STORAGE_SERVICE);
@@ -221,6 +227,7 @@ final class ConfigModule implements ModuleInterface
                     eventDispatcher: $eventDispatcher,
                     clock: $clock,
                     syncStorage: $syncStorage,
+                    loggerFactory: $loggerFactory,
                 );
             },
         );
