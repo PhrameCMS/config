@@ -15,13 +15,18 @@ use PhrameCms\Config\Exception\ConfigValidationException;
 use PhrameCms\Config\Exception\InvalidConfigNameException;
 use PhrameCms\Config\Exception\SnapshotNotFoundException;
 use PhrameCms\Core\Clock\SystemClock;
+use PhrameCms\Core\Contract\LoggerChannelFactoryInterface;
 use PhrameCms\Core\Contract\SchemaValidatorInterface;
+use PhrameCms\Core\Schema\ValidationError;
 use Psr\Clock\ClockInterface;
 use Psr\EventDispatcher\EventDispatcherInterface;
+use Psr\Log\LoggerInterface;
 use Throwable;
 
 final class ConfigManager
 {
+    public const string LOG_CHANNEL = 'config';
+
     private readonly SchemaRegistry $schemaRegistry;
 
     /**
@@ -36,6 +41,7 @@ final class ConfigManager
         private readonly ?EventDispatcherInterface $eventDispatcher = null,
         private readonly ClockInterface $clock = new SystemClock(),
         private readonly ?ConfigStorageInterface $syncStorage = null,
+        private readonly ?LoggerChannelFactoryInterface $loggerFactory = null,
     ) {
         $this->schemaRegistry = new SchemaRegistry($schemaProviders);
     }
@@ -298,49 +304,80 @@ final class ConfigManager
                 ));
             }
 
-            $this->validate($name, $data);
+            try {
+                $this->validate($name, $data);
+            } catch (ConfigValidationException $e) {
+                $this->logSchemaValidationMismatch($name, $e, $dryRun);
+
+                throw $e;
+            }
+
             $canonicalIncoming[$name] = Canonicalizer::canonicalizeObject($data);
         }
 
         ksort($canonicalIncoming, SORT_STRING);
 
-        $fullBefore = $this->storage->readAll();
-        $scopedBefore = $prefix === ''
-            ? $fullBefore
-            : array_filter(
+        $snapshotId = null;
+        $failedConfigName = null;
+
+        try {
+            $fullBefore = $this->storage->readAll();
+            $scopedBefore = $prefix === ''
+                ? $fullBefore
+                : array_filter(
+                    $fullBefore,
+                    static fn(string $name): bool => str_starts_with($name, $prefix),
+                    ARRAY_FILTER_USE_KEY,
+                );
+
+            $scopedAfter = $deleteMissing
+                ? $canonicalIncoming
+                : array_merge($scopedBefore, $canonicalIncoming);
+            ksort($scopedAfter, SORT_STRING);
+
+            $diff = $this->differ->diff($scopedBefore, $scopedAfter);
+            $fullAfter = $this->applyDiffToMap($fullBefore, $diff);
+
+            $beforeHash = Canonicalizer::hash($fullBefore);
+            $afterHash = Canonicalizer::hash($fullAfter);
+
+            if ($dryRun || $diff->isEmpty()) {
+                return new ConfigMutationResult(
+                    diff: $diff,
+                    dryRun: $dryRun,
+                    snapshotId: null,
+                    beforeHash: $beforeHash,
+                    afterHash: $afterHash,
+                );
+            }
+
+            $snapshot = $this->snapshotStore->create(
                 $fullBefore,
-                static fn(string $name): bool => str_starts_with($name, $prefix),
-                ARRAY_FILTER_USE_KEY,
+                $actorId,
+                $reason ?? 'Before config.import',
             );
+            $snapshotId = $snapshot->id;
 
-        $scopedAfter = $deleteMissing
-            ? $canonicalIncoming
-            : array_merge($scopedBefore, $canonicalIncoming);
-        ksort($scopedAfter, SORT_STRING);
+            $this->applyDiffAtomically($this->storage, $diff, $failedConfigName);
+        } catch (Throwable $e) {
+            $context = [
+                'exception' => $e,
+                'prefix' => $prefix,
+                'dry_run' => $dryRun,
+            ];
 
-        $diff = $this->differ->diff($scopedBefore, $scopedAfter);
-        $fullAfter = $this->applyDiffToMap($fullBefore, $diff);
+            if ($snapshotId !== null) {
+                $context['snapshot_id'] = $snapshotId;
+            }
 
-        $beforeHash = Canonicalizer::hash($fullBefore);
-        $afterHash = Canonicalizer::hash($fullAfter);
+            if ($failedConfigName !== null) {
+                $context['config_name'] = $failedConfigName;
+            }
 
-        if ($dryRun || $diff->isEmpty()) {
-            return new ConfigMutationResult(
-                diff: $diff,
-                dryRun: $dryRun,
-                snapshotId: null,
-                beforeHash: $beforeHash,
-                afterHash: $afterHash,
-            );
+            $this->logger()?->error('Config import failed.', $context);
+
+            throw $e;
         }
-
-        $snapshot = $this->snapshotStore->create(
-            $fullBefore,
-            $actorId,
-            $reason ?? 'Before config.import',
-        );
-
-        $this->applyDiffAtomically($this->storage, $diff);
 
         $this->dispatchChangedEvent('import', $diff, $actorId, $snapshot->id);
 
@@ -371,8 +408,20 @@ final class ConfigManager
             throw new ConfigException('No sync storage configured or provided for import.');
         }
 
+        try {
+            $configs = $resolvedSource->readAll($prefix);
+        } catch (Throwable $e) {
+            $this->logger()?->error('Config import failed while reading sync storage.', [
+                'exception' => $e,
+                'prefix' => $prefix,
+                'dry_run' => $dryRun,
+            ]);
+
+            throw $e;
+        }
+
         return $this->import(
-            configs: $resolvedSource->readAll($prefix),
+            configs: $configs,
             actorId: $actorId,
             dryRun: $dryRun,
             deleteMissing: $deleteMissing,
@@ -449,39 +498,66 @@ final class ConfigManager
         bool $dryRun = false,
         ?string $reason = null,
     ): ConfigMutationResult {
-        $snapshot = $this->snapshotStore->get($snapshotId);
-        if ($snapshot === null) {
-            throw SnapshotNotFoundException::forId($snapshotId);
-        }
+        $preRollbackSnapshotId = null;
+        $failedConfigName = null;
 
-        $currentAll = $this->storage->readAll();
-        $targetAll = [];
-        foreach ($snapshot->data as $name => $data) {
-            $targetAll[$name] = Canonicalizer::canonicalizeObject($data);
-        }
-        ksort($targetAll, SORT_STRING);
+        try {
+            $snapshot = $this->snapshotStore->get($snapshotId);
+            if ($snapshot === null) {
+                throw SnapshotNotFoundException::forId($snapshotId);
+            }
 
-        $diff = $this->differ->diff($currentAll, $targetAll);
-        $beforeHash = Canonicalizer::hash($currentAll);
-        $afterHash = Canonicalizer::hash($targetAll);
+            $currentAll = $this->storage->readAll();
+            $targetAll = [];
+            foreach ($snapshot->data as $name => $data) {
+                $targetAll[$name] = Canonicalizer::canonicalizeObject($data);
+            }
+            ksort($targetAll, SORT_STRING);
 
-        if ($dryRun || $diff->isEmpty()) {
-            return new ConfigMutationResult(
-                diff: $diff,
-                dryRun: $dryRun,
-                snapshotId: null,
-                beforeHash: $beforeHash,
-                afterHash: $afterHash,
+            $diff = $this->differ->diff($currentAll, $targetAll);
+            $beforeHash = Canonicalizer::hash($currentAll);
+            $afterHash = Canonicalizer::hash($targetAll);
+
+            if ($dryRun || $diff->isEmpty()) {
+                return new ConfigMutationResult(
+                    diff: $diff,
+                    dryRun: $dryRun,
+                    snapshotId: null,
+                    beforeHash: $beforeHash,
+                    afterHash: $afterHash,
+                );
+            }
+
+            $preRollbackSnapshot = $this->snapshotStore->create(
+                $currentAll,
+                $actorId,
+                $reason ?? sprintf('Pre-rollback snapshot before restoring "%s"', $snapshotId),
             );
+            $preRollbackSnapshotId = $preRollbackSnapshot->id;
+
+            $this->applyDiffAtomically($this->storage, $diff, $failedConfigName);
+        } catch (SnapshotNotFoundException $e) {
+            throw $e;
+        } catch (Throwable $e) {
+            $context = [
+                'exception' => $e,
+                'snapshot_id' => $snapshotId,
+                'dry_run' => $dryRun,
+            ];
+
+            if ($preRollbackSnapshotId !== null) {
+                $context['pre_rollback_snapshot_id'] = $preRollbackSnapshotId;
+            }
+
+            if ($failedConfigName !== null) {
+                $context['config_name'] = $failedConfigName;
+            }
+
+            $this->logger()?->error('Config rollback to snapshot "{snapshot_id}" failed.', $context);
+
+            throw $e;
         }
 
-        $preRollbackSnapshot = $this->snapshotStore->create(
-            $currentAll,
-            $actorId,
-            $reason ?? sprintf('Pre-rollback snapshot before restoring "%s"', $snapshotId),
-        );
-
-        $this->applyDiffAtomically($this->storage, $diff);
         $this->dispatchChangedEvent('rollback', $diff, $actorId, $preRollbackSnapshot->id);
 
         return new ConfigMutationResult(
@@ -523,25 +599,29 @@ final class ConfigManager
         return $result;
     }
 
-    private function applyDiffAtomically(ConfigStorageInterface $storage, ConfigDiff $diff): void
-    {
+    /**
+     * @param-out string|null $failedConfigName
+     */
+    private function applyDiffAtomically(
+        ConfigStorageInterface $storage,
+        ConfigDiff $diff,
+        ?string &$failedConfigName = null,
+    ): void {
         if ($storage instanceof TransactionalConfigStorageInterface) {
-            $storage->transactional(function () use ($storage, $diff): void {
-                foreach ($diff->created as $change) {
+            $storage->transactional(function () use ($storage, $diff, &$failedConfigName): void {
+                foreach ([...$diff->created, ...$diff->updated] as $change) {
                     if ($change->after !== null) {
-                        $this->writeToStorage($storage, $change->name, $change->after);
-                    }
-                }
-
-                foreach ($diff->updated as $change) {
-                    if ($change->after !== null) {
+                        $failedConfigName = $change->name;
                         $this->writeToStorage($storage, $change->name, $change->after);
                     }
                 }
 
                 foreach ($diff->deleted as $change) {
+                    $failedConfigName = $change->name;
                     $storage->delete($change->name);
                 }
+
+                $failedConfigName = null;
             });
 
             return;
@@ -557,6 +637,7 @@ final class ConfigManager
                     continue;
                 }
 
+                $failedConfigName = $change->name;
                 $this->writeToStorage($storage, $change->name, $change->after);
                 $appliedCreated[] = $change;
             }
@@ -566,11 +647,13 @@ final class ConfigManager
                     continue;
                 }
 
+                $failedConfigName = $change->name;
                 $this->writeToStorage($storage, $change->name, $change->after);
                 $appliedUpdated[] = $change;
             }
 
             foreach ($diff->deleted as $change) {
+                $failedConfigName = $change->name;
                 $storage->delete($change->name);
                 $appliedDeleted[] = $change;
             }
@@ -635,5 +718,34 @@ final class ConfigManager
             snapshotId: $snapshotId,
             occurredAt: $this->clock->now(),
         ));
+    }
+
+    private function logger(): ?LoggerInterface
+    {
+        return $this->loggerFactory?->channel(self::LOG_CHANNEL);
+    }
+
+    private function logSchemaValidationMismatch(
+        string $configName,
+        ConfigValidationException $exception,
+        bool $dryRun,
+    ): void {
+        $logger = $this->logger();
+        if ($logger === null) {
+            return;
+        }
+
+        $errors = $exception->validationResult()->errors;
+        $summary = array_map(
+            static fn(ValidationError $error): array => $error->toArray(),
+            $errors,
+        );
+
+        $logger->warning('Config schema validation mismatch during import for "{config_name}".', [
+            'config_name' => $configName,
+            'error_count' => count($errors),
+            'errors' => $summary,
+            'dry_run' => $dryRun,
+        ]);
     }
 }
