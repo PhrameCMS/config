@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace PhrameCms\Config\Exception;
 
+use PhrameCms\Core\Contract\ClientErrorExceptionInterface;
+use PhrameCms\Core\Exception\DomainErrorCategory;
 use Throwable;
 
-class InvalidConfigNameException extends ConfigException
+class InvalidConfigNameException extends ConfigException implements ClientErrorExceptionInterface
 {
     public function __construct(
         string $message = 'Invalid configuration name.',
@@ -33,5 +35,10 @@ class InvalidConfigNameException extends ConfigException
     public function configName(): ?string
     {
         return $this->configName;
+    }
+
+    public function errorCategory(): DomainErrorCategory
+    {
+        return DomainErrorCategory::InvalidInput;
     }
 }

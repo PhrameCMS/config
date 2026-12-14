@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace PhrameCms\Config\Exception;
 
+use PhrameCms\Core\Contract\ClientErrorExceptionInterface;
+use PhrameCms\Core\Exception\DomainErrorCategory;
 use Throwable;
 
-class SnapshotNotFoundException extends ConfigException
+class SnapshotNotFoundException extends ConfigException implements ClientErrorExceptionInterface
 {
     public function __construct(
         string $message = 'Configuration snapshot was not found.',
@@ -30,5 +32,10 @@ class SnapshotNotFoundException extends ConfigException
     public function snapshotId(): ?string
     {
         return $this->snapshotId;
+    }
+
+    public function errorCategory(): DomainErrorCategory
+    {
+        return DomainErrorCategory::NotFound;
     }
 }

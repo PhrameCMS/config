@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace PhrameCms\Config\Exception;
 
+use PhrameCms\Core\Contract\ClientErrorExceptionInterface;
+use PhrameCms\Core\Exception\DomainErrorCategory;
 use PhrameCms\Core\Schema\ValidationError;
 use PhrameCms\Core\Schema\ValidationResult;
 use Throwable;
 
-class ConfigValidationException extends ConfigException
+class ConfigValidationException extends ConfigException implements ClientErrorExceptionInterface
 {
     public function __construct(
         string $message = 'Configuration validation failed.',
@@ -56,5 +58,10 @@ class ConfigValidationException extends ConfigException
     public function configName(): ?string
     {
         return $this->configName;
+    }
+
+    public function errorCategory(): DomainErrorCategory
+    {
+        return DomainErrorCategory::InvalidInput;
     }
 }
